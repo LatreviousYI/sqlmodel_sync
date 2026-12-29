@@ -36,7 +36,7 @@ from sqlmodel_sync import sync_schema, async_sync_schema, Policy
 - 可选参数：include=、exclude=、schema=、mode="apply"|"plan"|"check"、policy=Policy(...)、dry_run=True、on_blocked="skip"|"raise"、app_version=、log=。
 
 【调用位置】
-- 在应用启动生命周期内调用（如 FastAPI lifespan；同步版在 async lifespan 中用 await asyncio.to_thread(sync_schema, ...)）。
+- 在应用启动生命周期内调用（如 FastAPI lifespan）。sync_schema 是同步阻塞函数：在 async lifespan 中可以直接调用（不要 await），启动期耗时短时可接受；更推荐 `await asyncio.to_thread(sync_schema, ...)` 避免阻塞事件循环；如果已有 AsyncEngine，优先 `await async_sync_schema(async_engine, ...)`。
 - 多 worker 同时调用是安全的：库用数据库 advisory lock 串行化，重复调用幂等。
 - 不要把同步放在 import 顶层。
 
@@ -102,7 +102,7 @@ Core rules:
   result = sync_schema(engine, models=[User, Order, OrderItem])
   result = await async_sync_schema(async_engine, SQLModel.metadata)
   Optional args: include=, exclude=, schema=, mode="apply"|"plan"|"check", policy=Policy(...), dry_run=True, on_blocked="skip"|"raise", app_version=, log=.
-- Call it during application startup (FastAPI lifespan; use asyncio.to_thread for the sync version). Never call at import time. Multiple workers are safe (advisory lock + idempotent converge).
+- Call it during application startup (FastAPI lifespan). sync_schema is blocking: in an async lifespan you may call it directly (without await) for short startup work, or use `await asyncio.to_thread(sync_schema, ...)` to avoid blocking the event loop; if the app already uses an AsyncEngine, prefer `await async_sync_schema(async_engine, ...)`. Never call at import time. Multiple workers are safe (advisory lock + idempotent converge).
 - Adding a NOT NULL column to a non-empty table requires `server_default=` (e.g. func.now() or text("'x'")); Python `default`/`default_factory`/`onupdate` are not DDL and will cause the operation to be blocked. Do not invent defaults.
 - Type widening is automatic. Narrowing requires Policy(allow_narrow=True); cross-family conversion requires Policy(allow_cast=True) (optionally casts={"table.column": "expr"}). All modifications run read-only prechecks and are blocked if existing data would be lost. Never enable allow_narrow/allow_cast/allow_expensive/replace_named_*/allow_relax_constraints without explicit user approval.
 - Defaults, nullability and comments are safe modifications. Dropping columns/tables/indexes/constraints is never automatic; they appear in result.skipped.
@@ -206,7 +206,11 @@ from sqlmodel_sync import sync_schema
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 方式 A（推荐，避免阻塞事件循环）：同步 Engine 放到线程池
     result = await asyncio.to_thread(sync_schema, engine, SQLModel.metadata)
+    # 方式 B（启动期耗时短也可）：直接同步调用，不要 await，会阻塞事件循环
+    # result = sync_schema(engine, SQLModel.metadata)
+    # 方式 C（应用已有 AsyncEngine 时）：result = await async_sync_schema(async_engine, SQLModel.metadata)
     logger.info(result.summary())
     yield
 

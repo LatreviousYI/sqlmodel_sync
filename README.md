@@ -92,6 +92,10 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 ```
 
+> **为什么用 `asyncio.to_thread`？可以同步调用吗？**
+> `sync_schema()` 是同步阻塞函数（内部用同步 SQLAlchemy `Engine`）。在 `async def lifespan` 里**可以直接调用** `result = sync_schema(engine, SQLModel.metadata)`（不要 `await`），但执行期间会阻塞事件循环；启动阶段尚未接流量，耗时短时通常可以接受。`await asyncio.to_thread(sync_schema, ...)` 只是把同步函数放到工作线程，避免长时间/远程数据库 DDL 阻塞事件循环。
+> 如果应用本身使用 `AsyncEngine`（SQLAlchemy 异步），更推荐 `await async_sync_schema(async_engine, SQLModel.metadata)`，不需要 `to_thread`。注意 `to_thread` 里请传 `Engine`，不要传跨线程创建的 `Connection` / `Session`。
+
 只同步部分模型（推荐显式传 `models`，避免漏导入模型导致外键/关系缺失）：
 
 ```python
