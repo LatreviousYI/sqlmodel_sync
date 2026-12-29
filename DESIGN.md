@@ -305,13 +305,13 @@ SQLModel 行为说明（已在 SQLModel 0.0.49 / SQLAlchemy 2.0 验证）：
 
 - 手动真实建表示例：`examples/manual_create_tables.py`（PostgreSQL 独立 schema / MySQL 独立 database / SQLite 本地文件；表保留供检查并打印清理 SQL）。
 
-- 本地/单元测试 59 个：`tests/test_types.py`、`test_diff.py`、`test_ddl_postgresql.py`、`test_ddl_mysql.py`、`test_integration_sqlite.py`。
-- 真实数据库测试 40 个：`tests/test_live_dialects.py`，由环境变量 `SQLMODEL_SYNC_TEST_PG_DSN` / `SQLMODEL_SYNC_TEST_MYSQL_DSN` 开启；每个用例创建隔离的 PostgreSQL schema / MySQL database 并在结束后删除（不会触碰现有表）。
-- 本地测试用 SQLAlchemy 方言实例验证 PG/MySQL SQL 编译与策略；SQLite 使用真实文件数据库做完整端到端（含事务重建、锁、历史、异步）。开启两只真实数据库后完整套件为 94 passed / 5 skipped（按方言跳过不适用的 PG-only / MySQL-only 用例）。
+- 本地/单元测试 60 个：`tests/test_types.py`、`test_diff.py`、`test_ddl_postgresql.py`、`test_ddl_mysql.py`、`test_integration_sqlite.py`。
+- 真实数据库测试 42 个：`tests/test_live_dialects.py`，由环境变量 `SQLMODEL_SYNC_TEST_PG_DSN` / `SQLMODEL_SYNC_TEST_MYSQL_DSN` 开启；每个用例创建隔离的 PostgreSQL schema / MySQL database 并在结束后删除（不会触碰现有表）。
+- 本地测试用 SQLAlchemy 方言实例验证 PG/MySQL SQL 编译与策略；SQLite 使用真实文件数据库做完整端到端（含事务重建、锁、历史、异步）。开启两只真实数据库后完整套件为 97 passed / 5 skipped（按方言跳过不适用的 PG-only / MySQL-only 用例）。
 - 异步测试：本地 SQLite+aiosqlite（`async_sync_schema` 的建表、幂等、事务重建、阻塞）；真实 PostgreSQL+psycopg async / asyncpg（建表/字段修改/阻塞/幂等、`CONCURRENTLY` 并发索引与并发唯一约束、`verify_after_apply`）；真实 MySQL+aiomysql / asyncmy（建表/字段修改/阻塞/幂等、审计历史持久化）。
 - 异步路径实现要点：`async_sync_schema` 在 `AsyncConnection` 上通过 `run_sync` 复用同一套同步核心；对 SQLite/MySQL 先 `rollback()` 再切换到 `AUTOCOMMIT`（`AsyncConnection` 可能已有隐式事务，直接改 isolation_level 会报错）；PG 并发 DDL 仍通过 `sync_engine` 的 autocommit 连接执行并已验证可用。
 - 异步驱动无关性：库运行时不 import 任何数据库驱动，只依赖 `AsyncEngine`/`AsyncConnection` 通用 API 与 `dialect.name`；live 测试额外覆盖 psycopg async / asyncpg / aiomysql / asyncmy 四种异步驱动。asyncpg 暴露并修复了 history 写入 `TIMESTAMPTZ` 必须传 `datetime` 对象（而非 ISO 字符串）的问题。
-- 真实 MySQL 测试暴露并修复的反射细节：字符类型编译带 `COLLATE ...` 后缀需在类型归一化时剥离；CHECK 反射给每个比较项加括号，`canonical_expr` 需要去掉简单谓词括号；MySQL `CAST` 目标类型需映射（`SIGNED`/`CHAR`/`BINARY`）且往返校验使用二进制比较避免 collation 混用。
+- 真实 MySQL 测试暴露并修复的反射细节：字符类型编译带 `COLLATE ...` 后缀需在类型归一化时剥离；CHECK 反射给每个比较项加括号、字符串字面量前加 `_utf8mb4` 字符集前缀（如 `_utf8mb4'admin'`），`canonical_expr` 需要去掉简单谓词括号、字符集前缀并归一化逗号/括号空白；PostgreSQL 会把 `IN (...)` 反射成 `::text = ANY (ARRAY[...]::text[])`，也归一化回 `IN (...)`；MySQL `CAST` 目标类型需映射（`SIGNED`/`CHAR`/`BINARY`）且往返校验使用二进制比较避免 collation 混用。
 - 扩展新方言：继承 `BaseDialect`，覆盖 `column_sql / alter_column_statements / create_index_sql / drop_*_sql / rename_table_sql / validate_constraint_sql`，在 `dialect.get_dialect` 注册；`introspect` 如需补充 catalog 查询在 `_table_ir` 内做方言分支。
 - 扩展操作：在 `ops.py` 增加操作类 -> `diff.py` 生成 -> `BaseDialect.render_op` 渲染 -> `guard.py` 允许对应关键字 -> `precheck.py` 增加预检 -> `planner._ORDER` 指定排序组。
 

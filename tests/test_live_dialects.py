@@ -1080,3 +1080,44 @@ def test_live_time_defaults_and_updates(live_db):
     added_row = rows(engine, "SELECT id, added_at FROM events WHERE id = 1")
     assert added_row[0][1] is not None
     assert_no_ops(sync_schema(engine, m2), allow_notices=(dialect == "mysql"))
+
+
+def test_live_unnamed_check_in_list_is_idempotent(live_db):
+    """Regression: unnamed CHECK with IN ('a','b') on MySQL/PostgreSQL.
+
+    MySQL reflects string literals as _utf8mb4'a' and PostgreSQL reflects IN
+    as = ANY (ARRAY[...::text]); both must still match the model definition so
+    the second sync does not try to re-add the deterministic constraint name.
+    """
+    dialect, engine, _ns = live_db
+    v1 = MetaData()
+    Table(
+        "auth_account_identity", v1,
+        Column("id", Integer, primary_key=True),
+        Column("identity_code", String(20), nullable=True),
+    )
+    sync_schema(engine, v1)
+
+    v2 = MetaData()
+    Table(
+        "auth_account_identity", v2,
+        Column("id", Integer, primary_key=True),
+        Column("identity_code", String(20), nullable=True),
+        CheckConstraint("identity_code IN ('admin', 'manager', 'expert')"),
+    )
+    added = sync_schema(engine, v2)
+    assert len(added.blocked) == 0, [op.block_reason for op in added.blocked]
+    assert added.skipped == []
+    assert [op.kind for op in added.applied] == ["AddCheck"]
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO auth_account_identity (id, identity_code) VALUES (1, 'admin')"
+        )
+    with pytest.raises(SQLAlchemyError):
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO auth_account_identity (id, identity_code) VALUES (2, 'guest')"
+            )
+
+    assert_no_ops(sync_schema(engine, v2), allow_notices=(dialect == "mysql"))

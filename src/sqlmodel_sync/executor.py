@@ -199,8 +199,9 @@ class Executor:
                     op.status = "already_exists"
                     op.block_reason = f"already applied: {exc}"
                     return
+                target = op.table or getattr(op, "table_name", None) or "-"
                 raise SyncExecutionError(
-                    f"{op.kind} failed on {op.table or '-'}: {stmt}\n{exc}", op=op
+                    f"{op.kind} failed on {target}: {stmt}\n{exc}", op=op
                 ) from exc
         op.status = "applied"
 
@@ -264,7 +265,7 @@ def _is_already_exists(exc: SQLAlchemyError) -> bool:
         return True
     args = getattr(orig, "args", ()) or ()
     if args and isinstance(args[0], int):
-        if args[0] in (1050, 1060, 1061, 1022, 1826, 1827, 1007):
+        if args[0] in (1050, 1060, 1061, 1022, 1826, 1827, 1007, 3822):
             return True
     msg = str(exc).lower()
     tokens = (

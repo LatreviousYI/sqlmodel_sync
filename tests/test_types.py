@@ -114,4 +114,14 @@ def test_canonical_expr():
     assert canonical_expr("((`age` is null) or (`age` >= 0))") == "age is null or age >= 0"
     assert canonical_expr("(a OR b) AND c") == "(a or b) and c"
     assert canonical_expr("length(name) > 0") == "length(name) > 0"
+    assert canonical_expr("(`identity_code` in (_utf8mb4'admin',_utf8mb4'manager',_utf8mb4'expert'))") == (
+        "identity_code in ('admin','manager','expert')"
+    )
+    assert canonical_expr(
+        "identity_code::text = ANY (ARRAY['admin'::character varying, "
+        "'manager'::character varying, 'expert'::character varying]::text[])"
+    ) == "identity_code in ('admin','manager','expert')"
+    assert canonical_expr("identity_code IN ('admin', 'manager', 'expert')") == (
+        "identity_code in ('admin','manager','expert')"
+    )
     assert canonical_expr(None) == ""

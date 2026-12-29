@@ -331,7 +331,8 @@ policy = Policy(
 - MySQL 会为外键列自动创建索引；反射层通过列/名称启发式识别为隐式索引，仅作为 notice，不当作 drift，也不会删除。
 - 反射会把唯一约束同时报告为唯一索引；反射层已通过 `duplicates_constraint` / 名称映射去重。
 - MySQL 反射的字符类型会带 `COLLATE utf8mb4_...` 后缀；本库在类型比较时忽略 collation/字符集后缀，**不管理列级/表级 collation 变更**（显式 collation 不会触发 ALTER）。
-- CHECK 约束反射会把每个比较项包一层括号（如 `((`age` is null) or (`age` >= 0))`）；表达式规范化会去掉标识符引号与简单谓词括号，确保与模型声明幂等匹配。
+- CHECK 约束反射会把每个比较项包一层括号（如 `((`age` is null) or (`age` >= 0))`），字符串字面量前还会带 `_utf8mb4` 字符集前缀（如 `_utf8mb4'admin'`）；表达式规范化会去掉标识符引号、简单谓词括号、字符集前缀及逗号/括号空白，确保与模型声明幂等匹配。
+- PostgreSQL 会把 `identity_code IN ('admin','manager','expert')` 反射成 `identity_code::text = ANY (ARRAY['admin'::character varying, ...]::text[])`；`canonical_expr` 也会将其归一化回 `identity_code in ('admin','manager','expert')`，避免 unnamed CHECK 在下次同步时重复尝试添加（重名冲突）。
 
 ### SQLite
 
@@ -384,7 +385,7 @@ $env:SQLMODEL_SYNC_TEST_MYSQL_DSN = "mysql+pymysql://root:pass@host:3306/"
 ## 测试
 
 ```bash
-# 本地测试（不连外部数据库）：59 passed, 40 skipped（live 用例自动跳过）
+# 本地测试（不连外部数据库）：60 passed, 42 skipped（live 用例自动跳过）
 python -m pytest
 
 # 真实 PostgreSQL + MySQL 集成测试
@@ -395,11 +396,11 @@ python -m pytest
 
 当前测试覆盖：
 
-- 单元/本地（59 个）：类型归一化/比较规则（SQLite/PG/MySQL，含 MySQL collation 后缀忽略）、默认值归一化、表达式/谓词括号规范化、diff 级别与策略、重命名、约束/索引替换、枚举、拓扑/循环外键、DDL guard、指纹稳定性。
+- 单元/本地（60 个）：类型归一化/比较规则（SQLite/PG/MySQL，含 MySQL collation 后缀忽略）、默认值归一化、表达式/谓词括号规范化、diff 级别与策略、重命名、约束/索引替换、枚举、拓扑/循环外键、DDL guard、指纹稳定性。
 - DDL 渲染：PostgreSQL 与 MySQL 的建表、ALTER、索引、约束、NOT VALID/VALIDATE、CONCURRENTLY、并发唯一约束、完整 MODIFY、表注释、约束放松。
 - 端到端（真实 SQLite）：SQLModel 关系/多对多中间表/唯一索引/CHECK、首次建库与幂等、create_all 兼容、加列阻塞与回填、可空/默认值重建、收窄/跨族转换预检、数值精度预检、唯一/FK/CHECK 重建、表/列改名（含与重建组合）、额外对象永不删除、循环/自引用外键、表达式/部分索引幂等、行数阈值、约束放松、verification/history、文件锁。
 - 异步（`async_sync_schema`）：SQLite + aiosqlite（建表、幂等、事务重建、阻塞）、PostgreSQL + psycopg async / asyncpg（建表、字段修改、阻塞、幂等、`CONCURRENTLY` 并发索引与并发唯一约束、`verify_after_apply`）、MySQL + aiomysql / asyncmy（建表、字段修改、阻塞、幂等、AUTOCOMMIT 下审计历史持久化）。
-- 真实数据库参数化（`tests/test_live_dialects.py`，40 个用例；同时运行两种方言时 35 passed / 5 按方言跳过）：每个用例在 PostgreSQL 临时 schema 或 MySQL 临时 database 中运行并清理，覆盖建表/关系/约束执行、幂等、时间字段默认值（`func.now()` / `CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）、加列与 NOT NULL 阻塞/回填、放宽/收紧/收窄/跨族转换与预检、唯一/FK/CHECK 新增与替换、索引/约束替换、表/列改名、额外对象保留、PG 枚举与 NOT VALID/VALIDATE、PG 并发索引与并发唯一约束、MySQL 完整 `MODIFY`/注释/ENUM 幂等、advisory lock/`GET_LOCK` 跳过。
+- 真实数据库参数化（`tests/test_live_dialects.py`，42 个用例；同时运行两种方言时 37 passed / 5 按方言跳过）：每个用例在 PostgreSQL 临时 schema 或 MySQL 临时 database 中运行并清理，覆盖建表/关系/约束执行、幂等、unnamed CHECK `IN (...)` 反射归一化（MySQL `_utf8mb4` / PG `= ANY(ARRAY)`）、时间字段默认值（`func.now()` / `CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）、加列与 NOT NULL 阻塞/回填、放宽/收紧/收窄/跨族转换与预检、唯一/FK/CHECK 新增与替换、索引/约束替换、表/列改名、额外对象保留、PG 枚举与 NOT VALID/VALIDATE、PG 并发索引与并发唯一约束、MySQL 完整 `MODIFY`/注释/ENUM 幂等、advisory lock/`GET_LOCK` 跳过。
 
 ## 开发
 

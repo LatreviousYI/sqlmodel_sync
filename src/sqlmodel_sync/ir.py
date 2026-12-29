@@ -183,6 +183,17 @@ class SchemaIR:
 _PREDICATE_HINT = re.compile(r"(?:=|<>|!=|<=|>=|<|>|\bis\b|\bin\b|\blike\b|\bbetween\b)", re.I)
 _SIMPLE_PARENS = re.compile(r"(?<![A-Za-z0-9_])\(([^()]+)\)")
 _BOOL_WORDS = re.compile(r"\b(?:and|or)\b", re.I)
+_CHARSET_INTRODUCER = re.compile(
+    r"\b_(?:utf8mb4|utf8mb3|utf8|latin1|binary|ascii|ucs2|utf16le|utf16|utf32)\b", re.I
+)
+_PG_TYPE_CAST = re.compile(
+    r"::\s*[a-z_][a-z0-9_]*(?:\s+(?:varying|precision|with|without|time|zone))*\s*(?:\[\])?",
+    re.I,
+)
+_PG_ANY_ARRAY = re.compile(
+    r"([a-z_][a-z0-9_.]*(?:\s*\([^()]*\))?)\s*=\s*any\s*\(\s*array\[([^\[\]]*)\]\s*\)",
+    re.I,
+)
 
 
 def _simplify_predicate_parens(s: str) -> str:
@@ -233,24 +244,48 @@ def canonical_expr(text: str | None) -> str:
     s = " ".join(str(text).split())
     s = _strip_outer_parens(s)
     s = _simplify_predicate_parens(s)
-    # Lower-case only outside of single quoted literals.
-    out: list[str] = []
-    i = 0
+    # Normalise outside of single quoted literals:
+    # - lower-case keywords
+    # - drop identifier quotes and MySQL charset introducers (_utf8mb4'x')
+    # - collapse whitespace around commas / inside parentheses so
+    #   "IN ('a', 'b')" == "in (_utf8mb4'a',_utf8mb4'b')"
+    result = _map_outside_single_quotes(s, _normalise_unquoted_sql).strip()
+    # PostgreSQL reflects "col IN ('a','b')" as
+    # "col = ANY (ARRAY['a'::text, 'b'::text])"; canonicalise it back so the
+    # model declaration and reflection compare equal (idempotent sync).
+    result = _PG_ANY_ARRAY.sub(lambda m: f"{m.group(1)} in ({m.group(2)})", result)
+    return result
+
+
+def _map_outside_single_quotes(s: str, fn) -> str:
+    parts: list[str] = []
     in_quote = False
+    start = 0
+    i = 0
     while i < len(s):
-        ch = s[i]
-        if ch == "'":
+        if s[i] == "'":
+            if not in_quote:
+                parts.append(fn(s[start:i]))
+                start = i
             in_quote = not in_quote
-            out.append(ch)
-        elif not in_quote and ch in ('"', "`"):
-            # Ignore identifier quoting differences between model and reflection
-            pass
-        elif not in_quote:
-            out.append(ch.lower())
-        else:
-            out.append(ch)
+            if not in_quote:
+                parts.append(s[start:i + 1])
+                start = i + 1
         i += 1
-    return "".join(out).strip()
+    parts.append(s[start:] if in_quote else fn(s[start:]))
+    return "".join(parts)
+
+
+def _normalise_unquoted_sql(part: str) -> str:
+    part = part.lower()
+    part = part.replace('"', "").replace("`", "")
+    part = _CHARSET_INTRODUCER.sub("", part)
+    part = _PG_TYPE_CAST.sub("", part)
+    part = re.sub(r"\s*,\s*", ",", part)
+    part = re.sub(r"\(\s+", "(", part)
+    part = re.sub(r"\s+\)", ")", part)
+    part = re.sub(r"\s+", " ", part)
+    return part
 
 
 def _strip_outer_parens(s: str) -> str:

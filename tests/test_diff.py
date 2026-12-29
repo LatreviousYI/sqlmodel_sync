@@ -471,3 +471,13 @@ def test_python_side_time_defaults_are_not_ddl():
     sql2 = "\n".join(create2.statements)
     assert sql2.count("DEFAULT current_timestamp") == 2
     assert "on update" not in sql2.lower()
+
+
+def test_mysql_duplicate_check_constraint_name_is_already_exists():
+    from sqlalchemy.exc import OperationalError
+
+    from sqlmodel_sync.executor import _is_already_exists
+
+    orig = Exception(3822, "Duplicate check constraint name 'ck_x'")
+    exc = OperationalError("ALTER TABLE t ADD CONSTRAINT ck_x CHECK (x > 0)", {}, orig)
+    assert _is_already_exists(exc) is True
