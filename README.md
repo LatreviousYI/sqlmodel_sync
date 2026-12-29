@@ -17,6 +17,7 @@ print(result.summary())
 
 - [AI_USAGE.md](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/AI_USAGE.md)：**复制即用的中文 / 英文提示词** + API 速查 + 常见代码模板（FastAPI、时间字段、改名、类型修改、CI 检查、异步等）
 - [llms.txt](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/llms.txt)：给 AI 工具读取的精简索引与关键约束
+- [CHANGELOG.md](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/CHANGELOG.md)：版本更新记录
 
 把 `AI_USAGE.md` 里的提示词整段发给 AI 编程助手，并附上你的 SQLModel 模型代码，它就能按本库的正确用法接入 `sync_schema()` / `async_sync_schema()`，不会误用 `create_all`、Alembic 或擅自删除字段。
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sqlmodel-sync"
-version = "0.1.0"
+version = "0.1.1"
 description = "Additive and lossless schema synchronisation for SQLModel / SQLAlchemy databases"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,3 +48,4 @@ addopts = "-q"
 Homepage = "https://github.com/LatreviousYI/sqlmodel_sync"
 Repository = "https://github.com/LatreviousYI/sqlmodel_sync"
 Issues = "https://github.com/LatreviousYI/sqlmodel_sync/issues"
+Changelog = "https://github.com/LatreviousYI/sqlmodel_sync/blob/main/CHANGELOG.md"
