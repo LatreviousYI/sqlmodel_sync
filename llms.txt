@@ -1,0 +1,26 @@
+# sqlmodel-sync
+
+> Additive, lossless database schema synchronisation for SQLModel / SQLAlchemy.
+> It never drops columns, tables, indexes or constraints; modifications are prechecked and only applied when provably lossless.
+
+## Key facts for AI assistants
+
+- Runtime dependencies: `sqlalchemy>=2.0`, `sqlmodel>=0.0.16`. No database drivers are bundled.
+- No CLI, no DSN strings: pass the application's existing `Engine` / `Connection` / `AsyncEngine` (same driver and pool).
+- API:
+  - `sync_schema(engine, metadata=None, *, models=None, include=None, exclude=(), mode="apply", policy=None, dry_run=False, on_blocked=None, app_version=None, log=None) -> SyncResult`
+  - `await async_sync_schema(async_engine, ...)` (same parameters/result)
+- Default metadata is `SQLModel.metadata`. Pass `models=[User, Order, ...]` to restrict to specific `table=True` SQLModel models; include `link_model` and referenced models.
+- Call during application startup (FastAPI lifespan), never at import time. Multiple workers are safe (advisory lock + idempotent converge).
+- Level model: A additive (auto), M lossless modify (auto, prechecked), X explicit policy (`allow_narrow`, `allow_cast`, `sqlite_rebuild_tables`, `replace_named_*`), D destructive (never executed, only reported in `result.skipped`).
+- Adding a NOT NULL column to a non-empty table requires `server_default=`; Python `default` / `default_factory` / `onupdate` are not DDL.
+- Renames are explicit only: `Column(..., info={"sync": {"renamed_from": "old"}})`; table rename via `Model.__table__.info["sync"] = {"renamed_from": "old_table"}`.
+- `Relationship()` produces no DDL; many-to-many `link_model` is a normal `table=True` SQLModel synced as a table.
+- Check `result.summary()`, `result.blocked`, `result.skipped`, `result.notices`, `result.warnings`; CI uses `mode="check"` + `result.needs_attention`.
+
+## Docs
+
+- [README (full usage, dialect notes & limitations)](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/README.md)
+- [AI usage guide & copy-paste prompts](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/AI_USAGE.md)
+- [Design document](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/DESIGN.md)
+- [Manual create-tables demo script](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/examples/manual_create_tables.py)
