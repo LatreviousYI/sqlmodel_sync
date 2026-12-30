@@ -60,7 +60,17 @@ def type_info(type_: Any, dialect: Dialect) -> TypeInfo:
         scale = nums[1] if len(nums) > 1 else (0 if precision is not None else None)
         return TypeInfo(rendered=rendered, family="numeric", precision=precision, scale=scale)
     if base in ("DOUBLE", "REAL", "FLOAT"):
-        size = 64 if base == "DOUBLE" else (32 if base == "REAL" else (nums[0] if nums else 64))
+        if base == "DOUBLE":
+            size = 64
+        elif base == "REAL":
+            size = 32
+        elif nums:
+            # FLOAT(p): p <= 24 is single precision, otherwise double precision
+            # (PostgreSQL FLOAT(24)=REAL, FLOAT(53)/bare FLOAT=DOUBLE PRECISION;
+            # MySQL FLOAT(p) follows the same 0-24 / 25-53 rule).
+            size = 32 if nums[0] <= 24 else 64
+        else:
+            size = 64
         return TypeInfo(rendered=rendered, family="float", size=size)
     if base in ("TIMESTAMP", "DATETIME", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITHOUT TIME ZONE"):
         tz = True if "WITH TIME ZONE" in base else (False if "TIMESTAMP" in base or "DATETIME" in base else None)
@@ -182,8 +192,10 @@ def compare_types(actual: TypeInfo, desired: TypeInfo) -> str:
         return "cast"
 
     if a == d == "float":
+        # FLOAT / DOUBLE PRECISION / REAL are equivalent spellings when they
+        # have the same storage size; compare by size only.
         if actual.size == desired.size:
-            return "equal" if actual.rendered == desired.rendered else "cast"
+            return "equal"
         assert actual.size is not None and desired.size is not None
         return "widen" if desired.size > actual.size else "narrow"
 

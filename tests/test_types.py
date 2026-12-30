@@ -36,6 +36,20 @@ def test_numeric_precision():
     assert cmp(Numeric(10, 2), Numeric(13, 4), PG) == "widen"
 
 
+def test_pg_float_normalisation():
+    from sqlalchemy import Float, REAL, Double
+
+    assert cmp(Float(), Double(), PG) == "equal"
+    assert cmp(Float(), Float(), PG) == "equal"
+    assert cmp(Float(precision=24), REAL(), PG) == "equal"
+    assert cmp(REAL(), Float(precision=24), PG) == "equal"
+    assert type_info(Float(), PG).family == "float" and type_info(Float(), PG).size == 64
+    assert type_info(Float(precision=24), PG).size == 32
+    assert type_info(REAL(), PG).size == 32
+    # MySQL keeps FLOAT as FLOAT family/size
+    assert type_info(Float(), MY).family == "float" and type_info(Float(), MY).size == 64
+
+
 def test_boolean_mysql_tinyint1():
     tiny = mysql.TINYINT(display_width=1)
     assert cmp(tiny, Boolean(), MY) == "equal"

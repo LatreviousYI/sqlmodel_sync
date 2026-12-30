@@ -375,6 +375,30 @@ $env:SQLMODEL_SYNC_DEMO_DSN = "mysql+pymysql://root:pass@host:3306/"
 
 > 注意：PowerShell 建议用**单引号**给 `SQLMODEL_SYNC_DEMO_DSN` 赋值；密码中的 `@` 必须 URL 编码为 `%40`（例如 `P%40ssword`），不要把示例里的 `<密码>` 原样运行，否则会报 `password authentication failed`。
 
+### 全字段类型与属性模型（MySQL / PostgreSQL）
+
+[examples/full_types_models.py](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/examples/full_types_models.py) 定义了一套覆盖所有通用字段类型与常见属性的 SQLModel 模型（5 张表：`alltypes_parent`、`alltypes_child`、`alltypes_profile`、`alltypes_tag`、`alltypes_child_tag_link`），包括：
+
+- 整数族 `Integer / SmallInteger / BigInteger`、`Numeric(12,2) / Decimal`、`Float`、`Boolean`
+- `String`、`Text`、`CHAR(8)`、`JSON`、`LargeBinary`、`Uuid`、`Enum`、`Date`、`Time`、`DateTime(timezone=True)`
+- 主键、复合主键、自增、可空/非空、`default` / `default_factory`、`server_default=func.now()` / `text(...)`、`onupdate=func.now()`、列/表注释
+- `unique=True`（唯一约束）、`unique=True, index=True`（唯一索引）、`index=True`、复合唯一约束、复合索引、CHECK（含 `IN (...)`）
+- `Field(foreign_key=..., ondelete=...)` 与 `ForeignKeyConstraint` 两种外键写法（CASCADE / SET NULL）、一对一、一对多、多对多 `link_model`
+
+手动运行（只支持 PostgreSQL / MySQL；表保留供检查，结束打印清理 SQL）：
+
+```powershell
+# PostgreSQL：隔离 schema
+$env:SQLMODEL_SYNC_TYPES_DSN = 'postgresql+psycopg://user:pass@host:5432/postgres'
+.venv\Scripts\python.exe examples\full_types_manual_test.py
+
+# MySQL：隔离 database
+$env:SQLMODEL_SYNC_TYPES_DSN = 'mysql+pymysql://root:pass@host:3306/'
+.venv\Scripts\python.exe examples\full_types_manual_test.py
+```
+
+脚本会执行两次 `sync_schema()` 验证幂等、打印反射后的列类型/默认值/索引/唯一约束/外键/CHECK、插入样例行验证数据库默认值并验证 CHECK 能拒绝非法数据；第二步不是空计划或最终 `plan` 仍有差异时返回非零退出码。
+
 如果只想跑 pytest 里现成的真实数据库用例（注意：用例结束会自动删除临时 schema/数据库）：
 
 ```powershell
@@ -386,7 +410,7 @@ $env:SQLMODEL_SYNC_TEST_MYSQL_DSN = "mysql+pymysql://root:pass@host:3306/"
 ## 测试
 
 ```bash
-# 本地测试（不连外部数据库）：60 passed, 42 skipped（live 用例自动跳过）
+# 本地测试（不连外部数据库）：61 passed, 42 skipped（live 用例自动跳过）
 python -m pytest
 
 # 真实 PostgreSQL + MySQL 集成测试
