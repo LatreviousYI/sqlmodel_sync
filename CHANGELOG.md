@@ -2,7 +2,7 @@
 
 All notable changes to `sqlmodel-sync` are documented in this file.
 
-## [Unreleased]
+## [0.1.3] - 2026-12-30
 
 ### Fixed
 
@@ -10,6 +10,11 @@ All notable changes to `sqlmodel-sync` are documented in this file.
   - MySQL: all foreign keys on newly created tables are now deferred out of `CREATE TABLE` and emitted as `AddForeignKeyOp` after every `CreateTableOp`, `CreateIndexOp` and `AddUniqueOp`. This fixes MySQL 6125 when a FK references a column whose unique key is a separate unique index (e.g. `Field(unique=True, index=True)` / `CREATE UNIQUE INDEX ...`), including self-references to a unique index and half-migrated retries.
   - PostgreSQL: cyclic FKs and FKs whose referenced columns are not backed by an inline `PRIMARY KEY` / `UNIQUE` constraint (or an existing unique constraint/index on an existing target table) are deferred the same way; references to inline PK/UNIQUE constraints stay inline.
   - Added MySQL/PostgreSQL DDL unit tests and a live test covering fresh databases and half-migrated databases where the parent table exists but its unique index is missing.
+
+### Changed
+
+- Local suite: 72 passed / 52 skipped (live tests require env vars).
+- Real PostgreSQL + MySQL full suite: 119 passed / 5 skipped.
 
 ## [0.1.2] - 2026-12-30
 
