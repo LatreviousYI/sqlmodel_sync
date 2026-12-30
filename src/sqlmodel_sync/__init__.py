@@ -24,7 +24,7 @@ from .ops import Level, Notice, Op, Plan, SkippedChange
 from .policy import Policy
 from .result import SyncResult
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "sync_schema",

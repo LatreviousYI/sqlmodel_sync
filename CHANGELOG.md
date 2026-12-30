@@ -2,15 +2,26 @@
 
 All notable changes to `sqlmodel-sync` are documented in this file.
 
-## [Unreleased]
+## [0.1.2] - 2026-12-30
+
+### Added
+
+- Manual full-type coverage examples for MySQL/PostgreSQL:
+  - `examples/full_types_models.py` + `examples/full_types_manual_test.py` (5 tables covering integer/numeric/float/boolean/string/text/JSON/binary/UUID/enum/date/time types, constraints, indexes, foreign keys and 1:1 / 1:N / M:N relationships).
+  - `examples/full_types_models_v2.py` + `examples/full_types_alter_test.py` (31 safe A/M-level attribute changes on the existing tables: length/precision widening, comments, defaults, nullable relax, one new commented column) with reflection and data-preservation checks.
+- Real PostgreSQL + MySQL live tests for dialect-specific types, boolean/integer/numeric/float/YEAR/BIT/expression defaults, and expression/partial/DESC/INCLUDE/USING indexes.
 
 ### Fixed
 
-- **Dialect-specific types & defaults audit (real PostgreSQL + MySQL)**
-  - PostgreSQL: `FLOAT`/`DOUBLE PRECISION`/`REAL` size comparison (32/64-bit), `DOUBLE` DDL rendering, `TIMESTAMP(n)` precision normalization (only precision 6 equals default), `ADD COLUMN ... COMMENT` now emits `COMMENT ON COLUMN`, index `DESC`/expression/partial (`WHERE`)/`INCLUDE`/`USING` reflection and idempotent matching.
-  - MySQL: type-aware default normalization for BOOLEAN (`'1'`/`'0'` ↔ true/false), INTEGER/DECIMAL/FLOAT (`'0'`/`'0.00'`), YEAR and BIT; fallback to `information_schema.COLUMNS` for BIT defaults dropped by SQLAlchemy reflection; expression defaults wrapped in parentheses in DDL; `SET` literal case preserved; unsigned numeric types classified correctly; expression/descending index reflection no longer produces false drift (direction ignored where reflection cannot report it); same-name same-signature index matching no longer consumes another index's slot.
-  - Default normalization split into `normalise_default()` + type-aware `normalise_typed_default()`: quoted numeric/boolean string defaults are no longer rendered unquoted (e.g. `VARCHAR DEFAULT '123'` stays quoted).
-- Added live tests for PG/MySQL dialect-specific types, boolean/numeric/float/YEAR/BIT/expression defaults, expression/partial/desc/INCLUDE/USING indexes, and add-column comments.
+- **PostgreSQL**: `Float`/`DOUBLE PRECISION`/`REAL` comparison by storage size (32/64-bit), `DOUBLE` DDL rendered as `DOUBLE PRECISION`, `TIMESTAMP(n)` precision normalization (only precision 6 equals the default), `ADD COLUMN ... COMMENT` now also emits `COMMENT ON COLUMN`, and index reflection for `DESC` (`column_sorting`), expressions (`lower(name::text)` → `lower(name)`), partial `WHERE`, `INCLUDE` and `USING`.
+- **MySQL**: type-aware default normalization for BOOLEAN (`'1'`/`'0'` ↔ true/false), INTEGER/DECIMAL/FLOAT, YEAR and BIT; fallback to `information_schema.COLUMNS.COLUMN_DEFAULT` for BIT defaults omitted by SQLAlchemy reflection; expression defaults wrapped in parentheses in DDL; `SET` literal case preserved; unsigned numeric types classified correctly; expression/descending index reflection and same-signature index matching no longer cause false drift; string defaults such as `VARCHAR DEFAULT '123'` keep their quotes; `FLOAT`/`REAL` size follows MySQL semantics (32/64-bit).
+- Default normalization split into `normalise_default()` (base expression/cast/time normalization) and `normalise_typed_default()` (boolean/integer/numeric/float/year/bit semantics).
+
+### Changed
+
+- Local suite: 68 passed / 50 skipped (live tests require env vars).
+- Real PostgreSQL + MySQL full suite: 113 passed / 5 skipped (dialect-inapplicable live cases).
+- README / DESIGN updated with the dialect behavior, manual examples and known limitations.
 
 ## [0.1.1] - 2026-12-29
 
