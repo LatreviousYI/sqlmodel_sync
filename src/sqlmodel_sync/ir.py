@@ -63,6 +63,8 @@ class IndexIR:
     include: tuple[str, ...] = ()
     explicit_name: bool = False
     opaque: bool = False
+    #: dialects whose reflection cannot distinguish ASC/DESC ignore sort order
+    ignore_sort: bool = False
     raw_sql: str | None = field(default=None, compare=False, hash=False)
 
     @property
@@ -74,7 +76,7 @@ class IndexIR:
 
     def signature(self) -> tuple:
         elements = tuple(
-            ("c", e) if is_col else ("e", canonical_expr(e))
+            _index_element_signature(e, is_col, self.ignore_sort)
             for e, is_col in zip(self.elements, self.element_is_column)
         )
         return (
@@ -84,6 +86,22 @@ class IndexIR:
             (self.using or "").lower() or None,
             tuple(self.include),
         )
+
+
+def _index_element_signature(element: str, is_column: bool, ignore_sort: bool) -> tuple:
+    if is_column:
+        return ("c", element.lower())
+    text = canonical_expr(element)
+    # An explicit ASC is the same as the default column direction.  DESC is
+    # kept on dialects whose reflection reports it (PostgreSQL), and ignored
+    # on dialects that do not (MySQL / SQLite).
+    if text.endswith(" asc"):
+        text = text[:-4].strip()
+    if ignore_sort:
+        text = re.sub(r"\s+(?:asc|desc)$", "", text).strip()
+    if re.fullmatch(r"[a-z_][a-z0-9_]*", text):
+        return ("c", text)
+    return ("e", text)
 
 
 @dataclass(frozen=True)

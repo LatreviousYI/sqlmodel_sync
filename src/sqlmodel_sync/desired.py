@@ -21,7 +21,7 @@ from .ir import (
     UniqueConstraintIR,
     normalise_fk_action,
 )
-from .types import normalise_default, type_info
+from .types import normalise_default, normalise_typed_default, type_info
 
 logger = logging.getLogger("sqlmodel_sync")
 
@@ -146,6 +146,7 @@ def _column_ir(
         except Exception:  # pragma: no cover - defensive
             default_sql = str(col.server_default.arg)
         default_sql = normalise_default(default_sql, dialect.name)
+        default_sql = normalise_typed_default(default_sql, tinfo, dialect.name)
 
     auto = False
     if getattr(col, "identity", None) is not None:
@@ -192,7 +193,10 @@ def _index_ir(idx: Any, table: Table, dialect: Dialect) -> IndexIR:
 
     opts = _dialect_opts(idx, dialect.name)
     where_raw = opts.get("where")
-    where = _compile_sql(where_raw, dialect) if where_raw not in (None, False, "") else None
+    if where_raw is None or where_raw is False or (isinstance(where_raw, str) and not where_raw.strip()):
+        where = None
+    else:
+        where = _compile_index_expr(where_raw, dialect)
     using = opts.get("using")
     using = str(using).lower() if using not in (None, False, "") else None
     include_raw = opts.get("include") or ()
@@ -207,6 +211,7 @@ def _index_ir(idx: Any, table: Table, dialect: Dialect) -> IndexIR:
         using=using,
         include=include,
         explicit_name=bool(idx.name),
+        ignore_sort=dialect.name in ("mysql", "mariadb", "sqlite"),
     )
 
 

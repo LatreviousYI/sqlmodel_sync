@@ -19,6 +19,7 @@ import secrets
 import pytest
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     ForeignKeyConstraint,
@@ -1142,3 +1143,156 @@ def test_live_add_column_with_comment(live_db):
     tcols = cols(engine, "t")
     assert tcols["note"].get("comment") == "note v2"
     assert_no_ops(sync_schema(engine, v2), allow_notices=(dialect == "mysql"))
+
+
+def test_live_boolean_numeric_float_server_defaults_idempotent(live_db):
+    from sqlalchemy import Boolean, Float, Numeric, false, true
+
+    dialect, engine, _ns = live_db
+    columns = [
+        Column("id", Integer, primary_key=True),
+        Column("b_true", Boolean, nullable=False, server_default=true()),
+        Column("b_false", Boolean, nullable=False, server_default=false()),
+        Column("num0", Numeric(12, 2), nullable=False, server_default=text("0")),
+        Column("num1", Numeric(12, 2), nullable=False, server_default=text("1.50")),
+        Column("flt", Float, nullable=False, server_default=text("1.5")),
+        Column("txt_num", String(20), nullable=False, server_default=text("'123'")),
+    ]
+    if dialect == "mysql":
+        from sqlalchemy.dialects import mysql as mysql_types
+
+        columns.extend(
+            [
+                Column("year_val", mysql_types.YEAR(), nullable=True, server_default=text("2024")),
+                Column("bit_val", mysql_types.BIT(4), nullable=True, server_default=text("b'0'")),
+            ]
+        )
+    m = MetaData()
+    Table("def_t", m, *columns)
+    r1 = sync_schema(engine, m)
+    assert len(r1.blocked) == 0 and r1.skipped == []
+    assert [op.kind for op in r1.applied] == ["CreateTable"]
+    # MySQL mirrors YEAR/BIT defaults as "'2024'" / "b'0'" (and SQLAlchemy
+    # reflection omits BIT defaults) - this must still be idempotent.
+    assert_no_ops(sync_schema(engine, m), allow_notices=(dialect == "mysql"))
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO def_t (id) VALUES (1)")
+    row = rows(
+        engine,
+        "SELECT b_true, b_false, num0, num1, flt, txt_num FROM def_t WHERE id = 1",
+    )[0]
+    assert bool(row[0]) is True and bool(row[1]) is False
+    assert float(row[2]) == 0.0 and float(row[3]) == 1.5 and float(row[4]) == 1.5
+    assert row[5] == "123"
+    if dialect == "mysql":
+        yb = rows(engine, "SELECT year_val, bit_val FROM def_t WHERE id = 1")[0]
+        assert int(yb[0]) == 2024
+        assert bytes(yb[1]) == b"\x00" or int(yb[1]) == 0
+
+
+def test_live_expression_partial_desc_indexes_idempotent(live_db):
+    from sqlalchemy import func
+
+    dialect, engine, _ns = live_db
+    m = MetaData()
+    t = Table(
+        "idx_t", m,
+        Column("id", Integer, primary_key=True),
+        Column("name", String(50), nullable=False),
+        Column("active", Boolean, nullable=True),
+    )
+    Index("ix_idx_plain", t.c.name)
+    Index("ix_idx_composite", t.c.name, t.c.active)
+    Index("ix_idx_name_desc", t.c.name.desc())
+    if dialect == "postgresql":
+        Index("ix_idx_lower_name", func.lower(t.c.name))
+        Index("ix_idx_lower_desc", func.lower(t.c.name).desc())
+        Index("ix_idx_active_name", t.c.name, postgresql_where=(t.c.active.is_(True)))
+        Index("ix_idx_include", t.c.name, postgresql_include=["active"])
+
+    first = sync_schema(engine, m)
+    assert len(first.blocked) == 0 and first.skipped == []
+    assert [op.kind for op in first.applied].count("CreateTable") == 1
+    assert len([op for op in first.applied if op.kind == "CreateIndex"]) == (7 if dialect == "postgresql" else 3)
+    assert_no_ops(sync_schema(engine, m), allow_notices=(dialect == "mysql"))
+
+
+def test_live_dialect_specific_types_idempotent(live_db):
+    dialect, engine, _ns = live_db
+    m = MetaData()
+    if dialect == "postgresql":
+        from sqlalchemy import DateTime, Double, Interval, LargeBinary, REAL, Time
+        from sqlalchemy.dialects import postgresql as pg
+
+        Table(
+            "dialect_types", m,
+            Column("id", Integer, primary_key=True),
+            Column("j", pg.JSONB, nullable=True),
+            Column("j_plain", pg.JSON(), nullable=True),
+            Column("arr_i", pg.ARRAY(Integer), nullable=True),
+            Column("arr_s", pg.ARRAY(String(20)), nullable=True),
+            Column("inet", pg.INET, nullable=True),
+            Column("cidr", pg.CIDR, nullable=True),
+            Column("mac", pg.MACADDR, nullable=True),
+            Column("tsv", pg.TSVECTOR, nullable=True),
+            Column("uid", pg.UUID(as_uuid=True), nullable=True),
+            Column("iv", Interval, nullable=True),
+            Column("ttz", Time(timezone=True), nullable=True),
+            Column("tstz", DateTime(timezone=True), nullable=True),
+            Column("dbl", Double, nullable=True),
+            Column("realv", REAL, nullable=True),
+            Column("money", pg.MONEY, nullable=True),
+            Column("bitv", pg.BIT(4), nullable=True),
+            Column("varbit", pg.BIT(4, varying=True), nullable=True),
+            Column("oid", pg.OID, nullable=True),
+            Column("raw", LargeBinary, nullable=True),
+        )
+    else:
+        from sqlalchemy import func
+        from sqlalchemy.dialects import mysql as my
+
+        Table(
+            "dialect_types", m,
+            Column("id", Integer, primary_key=True),
+            Column("tiny", my.TINYINT, nullable=True),
+            Column("tiny_u", my.TINYINT(unsigned=True), nullable=True),
+            Column("med", my.MEDIUMINT, nullable=True),
+            Column("med_u", my.MEDIUMINT(unsigned=True), nullable=True),
+            Column("big_u", my.BIGINT(unsigned=True), nullable=True),
+            Column("flt", my.FLOAT, nullable=True, server_default=text("1.5")),
+            Column("flt_p", my.FLOAT(precision=24), nullable=True),
+            Column("dbl", my.DOUBLE, nullable=True),
+            Column("dbl_ms", my.DOUBLE(precision=10, scale=2), nullable=True),
+            Column("dec", my.DECIMAL(12, 2), nullable=True, server_default=text("0")),
+            Column("yearv", my.YEAR, nullable=True, server_default=text("2024")),
+            Column("bitv", my.BIT(4), nullable=True, server_default=text("b'0'")),
+            Column("bin", my.BINARY(16), nullable=True),
+            Column("varbin", my.VARBINARY(32), nullable=True),
+            Column("tinyblob", my.TINYBLOB, nullable=True),
+            Column("medblob", my.MEDIUMBLOB, nullable=True),
+            Column("longblob", my.LONGBLOB, nullable=True),
+            Column("tinytext", my.TINYTEXT, nullable=True),
+            Column("medtext", my.MEDIUMTEXT, nullable=True),
+            Column("longtext", my.LONGTEXT, nullable=True),
+            Column("jsonv", my.JSON, nullable=True),
+            Column("setv", my.SET("a", "b"), nullable=True, server_default=text("'a'")),
+            Column("enumv", my.ENUM("a", "b"), nullable=True, server_default=text("'a'")),
+            Column("dt6", my.DATETIME(fsp=6), nullable=True, server_default=text("CURRENT_TIMESTAMP(6)")),
+            Column(
+                "ts6", my.TIMESTAMP(fsp=6), nullable=True,
+                server_default=text("CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"),
+            ),
+            Column("tm6", my.TIME(fsp=6), nullable=True),
+            Column("b", Boolean, nullable=True),
+            # MySQL expression defaults require parentheses in DDL; the model
+            # writes a normal expression and our renderer must add them.
+            Column("expr_uuid", String(36), nullable=True, server_default=func.uuid()),
+            Column("expr_calc", Integer, nullable=True, server_default=text("(1 + 2)")),
+        )
+
+    first = sync_schema(engine, m)
+    assert len(first.blocked) == 0, [op.block_reason for op in first.blocked]
+    assert first.skipped == []
+    assert [op.kind for op in first.applied] == ["CreateTable"]
+    assert_no_ops(sync_schema(engine, m), allow_notices=(dialect == "mysql"))

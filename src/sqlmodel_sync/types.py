@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import types as sa_types
@@ -45,6 +46,11 @@ def type_info(type_: Any, dialect: Dialect) -> TypeInfo:
         return TypeInfo(rendered=rendered, family="boolean")
 
     base, args = _split_args(rendered)
+    if base == "YEAR":
+        return TypeInfo(rendered=rendered, family="year")
+    if base in ("BIT", "BIT VARYING"):
+        nums = [int(a) for a in re.findall(r"\d+", args or "")]
+        return TypeInfo(rendered=rendered, family="bit", length=nums[0] if nums else 1)
     nums = [int(a) for a in re.findall(r"\d+", args or "")]
 
     if base in ("VARCHAR", "CHAR", "NVARCHAR", "NCHAR", "STRING"):
@@ -52,25 +58,34 @@ def type_info(type_: Any, dialect: Dialect) -> TypeInfo:
         return TypeInfo(rendered=rendered, family="string", length=length)
     if base in _TEXT_TYPES:
         return TypeInfo(rendered=rendered, family="text")
-    if base in _INT_BITS:
-        # unsigned/signed modifiers are part of rendered and compared verbatim
-        return TypeInfo(rendered=rendered, family="integer", size=_INT_BITS[base])
-    if base in ("NUMERIC", "DECIMAL"):
+
+    # MySQL numeric types can carry an UNSIGNED suffix (e.g. "INTEGER UNSIGNED",
+    # "DECIMAL(12, 2) UNSIGNED").  Strip it for family/size classification;
+    # compare_types() still compares the rendered UNSIGNED suffix to detect
+    # signed<->unsigned changes.
+    core_base = base[: -len(" UNSIGNED")].strip() if base.endswith(" UNSIGNED") else base
+    if core_base in _INT_BITS:
+        return TypeInfo(rendered=rendered, family="integer", size=_INT_BITS[core_base])
+    if core_base in ("NUMERIC", "DECIMAL"):
         precision = nums[0] if nums else None
         scale = nums[1] if len(nums) > 1 else (0 if precision is not None else None)
         return TypeInfo(rendered=rendered, family="numeric", precision=precision, scale=scale)
-    if base in ("DOUBLE", "REAL", "FLOAT"):
-        if base == "DOUBLE":
+    if core_base in ("DOUBLE", "REAL", "FLOAT"):
+        if core_base == "DOUBLE":
             size = 64
-        elif base == "REAL":
-            size = 32
+        elif core_base == "REAL":
+            # PostgreSQL REAL is 4-byte single precision; MySQL REAL is a
+            # synonym for DOUBLE (8-byte) and SQLite REAL is 8-byte.
+            size = 32 if dialect_name == "postgresql" else 64
         elif nums:
             # FLOAT(p): p <= 24 is single precision, otherwise double precision
             # (PostgreSQL FLOAT(24)=REAL, FLOAT(53)/bare FLOAT=DOUBLE PRECISION;
             # MySQL FLOAT(p) follows the same 0-24 / 25-53 rule).
             size = 32 if nums[0] <= 24 else 64
         else:
-            size = 64
+            # Bare FLOAT: PostgreSQL treats it as double precision, while
+            # MySQL FLOAT is a 32-bit single precision type.
+            size = 32 if dialect_name in ("mysql", "mariadb") else 64
         return TypeInfo(rendered=rendered, family="float", size=size)
     if base in ("TIMESTAMP", "DATETIME", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITHOUT TIME ZONE"):
         tz = True if "WITH TIME ZONE" in base else (False if "TIMESTAMP" in base or "DATETIME" in base else None)
@@ -92,8 +107,23 @@ def type_info(type_: Any, dialect: Dialect) -> TypeInfo:
     return TypeInfo(rendered=rendered, family="other")
 
 
+def _upper_outside_single_quotes(text: str) -> str:
+    text = " ".join(str(text).split())
+    out: list[str] = []
+    in_quote = False
+    for ch in text:
+        if ch == "'":
+            in_quote = not in_quote
+            out.append(ch)
+        else:
+            out.append(ch if in_quote else ch.upper())
+    return "".join(out)
+
+
 def _normalise_rendered(compiled: str, dialect_name: str) -> str:
-    s = " ".join(str(compiled).upper().split())
+    # Upper-case type keywords but preserve literal contents (e.g. MySQL
+    # SET('a','b') values must not become SET('A','B')).
+    s = _upper_outside_single_quotes(str(compiled))
     # MySQL display widths on integer types carry no meaning.
     if dialect_name == "mysql":
         # Column-level collation / charset is not managed by this library; strip
@@ -120,7 +150,18 @@ def _normalise_rendered(compiled: str, dialect_name: str) -> str:
     s = re.sub(r"^TIMESTAMP WITHOUT TIME ZONE$", "TIMESTAMP", s)
     s = re.sub(r"^TIME WITHOUT TIME ZONE$", "TIME", s)
     s = re.sub(r"^TIMESTAMP\((\d+)\) WITHOUT TIME ZONE$", r"TIMESTAMP(\1)", s)
-    s = re.sub(r"^TIMESTAMP\((\d+)\) WITH TIME ZONE$", r"TIMESTAMP WITH TIME ZONE", s)
+    s = re.sub(r"^TIME\((\d+)\) WITHOUT TIME ZONE$", r"TIME(\1)", s)
+    if dialect_name == "postgresql":
+        # PostgreSQL defaults fractional-second precision to 6 microseconds:
+        # TIMESTAMP(6) == TIMESTAMP, TIMESTAMP(6) WITH TIME ZONE == TIMESTAMP WITH
+        # TIME ZONE. Other precisions (e.g. TIMESTAMP(3)) are distinct and must
+        # stay distinguishable so they are reported as a type change.
+        s = re.sub(r"^TIMESTAMP\(6\) WITH TIME ZONE$", "TIMESTAMP WITH TIME ZONE", s)
+        s = re.sub(r"^TIMESTAMP\(6\) WITHOUT TIME ZONE$", "TIMESTAMP", s)
+        s = re.sub(r"^TIMESTAMP\(6\)$", "TIMESTAMP", s)
+        s = re.sub(r"^TIME\(6\) WITH TIME ZONE$", "TIME WITH TIME ZONE", s)
+        s = re.sub(r"^TIME\(6\) WITHOUT TIME ZONE$", "TIME", s)
+        s = re.sub(r"^TIME\(6\)$", "TIME", s)
     s = re.sub(r"\s+UNSIGNED$", " UNSIGNED", s)
     return s
 
@@ -247,13 +288,6 @@ def normalise_default(text: str | None, dialect_name: str) -> str | None:
     if dialect_name == "postgresql":
         s = _strip_toplevel_pg_cast(s)
         s = _strip_outer_parens(s)
-    # Canonicalise simple quoted literals that reflection casts/wraps.
-    m = re.fullmatch(r"'(-?\d+(?:\.\d+)?)'", s)
-    if m:
-        s = m.group(1)
-    m = re.fullmatch(r"'(true|false)'", s, re.IGNORECASE)
-    if m:
-        s = m.group(1).lower()
     # lower-case outside single quoted literals
     out: list[str] = []
     in_quote = False
@@ -322,3 +356,69 @@ def _strip_toplevel_pg_cast(s: str) -> str:
                 return s[:i].strip()
         i += 1
     return s
+
+
+
+def normalise_typed_default(value: str | None, t: TypeInfo, dialect_name: str) -> str | None:
+    """Type-aware canonicalisation of a server default after ``normalise_default``.
+
+    SQLAlchemy/DB reflection expands literals differently by column type:
+    MySQL reflects BOOLEAN DEFAULT true as ``'1'`` and NUMERIC(12,2) DEFAULT 0
+    as ``'0.00'``; PostgreSQL reflects ``'42'::integer`` with a cast.  This
+    function compares the *value* using the column type, while leaving the
+    original quoting intact for string columns (so a VARCHAR default '123'
+    is never emitted as unquoted 123).
+    """
+    if value is None:
+        return None
+    s = str(value).strip()
+
+    def unquote(v: str) -> str:
+        if len(v) >= 2 and v[0] == "'" and v[-1] == "'":
+            return v[1:-1]
+        return v
+
+    if t.family == "boolean":
+        x = unquote(s).strip().lower()
+        if x in ("true", "1", "t", "yes", "on"):
+            return "true"
+        if x in ("false", "0", "f", "no", "off"):
+            return "false"
+        return value
+
+    if t.family == "year":
+        x = unquote(s).strip()
+        if re.fullmatch(r"[+-]?\d+", x):
+            return str(int(x))
+        return value
+
+    if t.family == "bit":
+        # MySQL stores BIT defaults as bit literals (b'0', b'1010'); PostgreSQL
+        # can reflect them as B'0101'.  Compare by numeric value.
+        x = s.strip()
+        m = re.fullmatch(r"[bB]'([01]+)'", x)
+        if m:
+            return str(int(m.group(1), 2))
+        x = unquote(x).strip()
+        if re.fullmatch(r"\d+", x):
+            return str(int(x))
+        return value
+
+    if t.family in ("integer", "numeric", "float"):
+        x = unquote(s).strip()
+        if re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", x):
+            try:
+                d = Decimal(x)
+            except InvalidOperation:
+                return value
+            if d == 0:
+                d = Decimal(0)
+            try:
+                if t.family == "numeric" and t.scale is not None:
+                    quantum = Decimal(1).scaleb(-t.scale)
+                    d = d.quantize(quantum)
+                    return format(d, "f")
+                return format(d.normalize(), "f")
+            except InvalidOperation:
+                return value
+    return value

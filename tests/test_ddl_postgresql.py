@@ -1,6 +1,7 @@
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    Double,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -222,3 +223,14 @@ def test_pg_table_comment_change():
     plan = build(desired, actual)
     op = next(o for o in plan.ops if isinstance(o, SetTableCommentOp))
     assert op.statements == ["COMMENT ON TABLE t IS NULL"]
+
+
+def test_pg_double_renders_double_precision():
+    actual = MetaData()
+    desired = MetaData()
+    Table("t", desired, Column("id", Integer, primary_key=True), Column("d", Double(), nullable=True))
+    plan = build(actual, desired)
+    create = next(op for op in plan.ops if isinstance(op, CreateTableOp))
+    sql = "\n".join(create.statements)
+    assert "d DOUBLE PRECISION" in sql
+    assert "d DOUBLE," not in sql

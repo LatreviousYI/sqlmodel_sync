@@ -1,9 +1,9 @@
 import pytest
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, Numeric, String, Text, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, Numeric, String, Text, Time, text
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 
 from sqlmodel_sync.ir import canonical_expr
-from sqlmodel_sync.types import compare_types, normalise_default, type_info
+from sqlmodel_sync.types import compare_types, normalise_default, normalise_typed_default, type_info
 
 PG = postgresql.dialect()
 MY = mysql.dialect()
@@ -36,24 +36,41 @@ def test_numeric_precision():
     assert cmp(Numeric(10, 2), Numeric(13, 4), PG) == "widen"
 
 
-def test_pg_float_normalisation():
+def test_float_size_normalisation():
     from sqlalchemy import Float, REAL, Double
 
+    # PostgreSQL: bare FLOAT is double precision; FLOAT(24)/REAL is single
     assert cmp(Float(), Double(), PG) == "equal"
     assert cmp(Float(), Float(), PG) == "equal"
     assert cmp(Float(precision=24), REAL(), PG) == "equal"
     assert cmp(REAL(), Float(precision=24), PG) == "equal"
-    assert type_info(Float(), PG).family == "float" and type_info(Float(), PG).size == 64
+    assert type_info(Float(), PG).size == 64
     assert type_info(Float(precision=24), PG).size == 32
     assert type_info(REAL(), PG).size == 32
-    # MySQL keeps FLOAT as FLOAT family/size
-    assert type_info(Float(), MY).family == "float" and type_info(Float(), MY).size == 64
+    # MySQL: bare FLOAT is 32-bit single, DOUBLE is 64-bit
+    assert type_info(Float(), MY).family == "float" and type_info(Float(), MY).size == 32
+    assert type_info(Double(), MY).size == 64
+    assert cmp(Float(), Float(), MY) == "equal"
+    assert cmp(Float(), Double(), MY) == "widen"
+    assert cmp(Double(), Float(), MY) == "narrow"
+    # MySQL REAL is a synonym for DOUBLE, PostgreSQL REAL is 4-byte
+    assert type_info(REAL(), MY).size == 64
+    assert type_info(REAL(), PG).size == 32
+    assert cmp(REAL(), Double(), MY) == "equal"
 
 
 def test_boolean_mysql_tinyint1():
     tiny = mysql.TINYINT(display_width=1)
     assert cmp(tiny, Boolean(), MY) == "equal"
     assert cmp(Boolean(), Boolean(), MY) == "equal"
+
+
+def test_mysql_unsigned_integer_classification():
+    assert cmp(mysql.INTEGER(unsigned=True), mysql.BIGINT(unsigned=True), MY) == "widen"
+    assert cmp(mysql.BIGINT(unsigned=True), mysql.INTEGER(unsigned=True), MY) == "narrow"
+    assert cmp(mysql.INTEGER(unsigned=True), mysql.INTEGER(), MY) == "cast"
+    assert cmp(mysql.DECIMAL(12, 2, unsigned=True), mysql.DECIMAL(12, 2), MY) == "cast"
+    assert cmp(mysql.DECIMAL(12, 2, unsigned=True), mysql.DECIMAL(14, 2, unsigned=True), MY) == "widen"
 
 
 def test_mysql_integer_display_width_ignored():
@@ -67,6 +84,18 @@ def test_mysql_reflected_collation_is_ignored():
     assert info.rendered == "VARCHAR(50)"
     assert info.family == "string" and info.length == 50
     assert cmp(reflected, String(50), MY) == "equal"
+
+
+def test_pg_timestamp_precision():
+    from sqlalchemy.dialects import postgresql as pg
+
+    assert cmp(pg.TIMESTAMP(timezone=True, precision=3), DateTime(timezone=True), PG) == "cast"
+    assert cmp(pg.TIMESTAMP(timezone=True, precision=6), DateTime(timezone=True), PG) == "equal"
+    assert cmp(pg.TIMESTAMP(timezone=False, precision=3), DateTime(timezone=False), PG) == "cast"
+    assert cmp(pg.TIMESTAMP(timezone=False, precision=6), DateTime(timezone=False), PG) == "equal"
+    assert cmp(pg.TIME(timezone=False, precision=3), Time(), PG) == "cast"
+    assert cmp(pg.TIME(timezone=False, precision=6), Time(), PG) == "equal"
+    assert cmp(Time(timezone=True), pg.TIME(timezone=True, precision=3), PG) == "cast"
 
 
 def test_datetime_timezone_change_is_cast():
@@ -102,9 +131,12 @@ def test_mysql_enum_values():
 def test_normalise_default_pg_casts():
     assert normalise_default("'abc'::character varying", "postgresql") == "'abc'"
     assert normalise_default("('abc'::character varying)", "postgresql") == "'abc'"
-    assert normalise_default("'42'::integer", "postgresql") == "42"
-    assert normalise_default("'-1'::integer", "postgresql") == "-1"
-    assert normalise_default("'true'::boolean", "postgresql") == "true"
+    # base normalisation keeps literal quotes; type-aware normalisation strips
+    # them only for numeric / boolean columns (see normalise_typed_default test)
+    assert normalise_default("'42'::integer", "postgresql") == "'42'"
+    assert normalise_default("'-1'::integer", "postgresql") == "'-1'"
+    assert normalise_default("'true'::boolean", "postgresql") == "'true'"
+    assert normalise_default("'123'", "mysql") == "'123'"
     assert normalise_default("now()", "postgresql") == "current_timestamp"
     assert normalise_default("NOW()", "mysql") == "current_timestamp"
     assert normalise_default("CURRENT_TIMESTAMP", "mysql") == "current_timestamp"
@@ -139,3 +171,78 @@ def test_canonical_expr():
         "identity_code in ('admin','manager','expert')"
     )
     assert canonical_expr(None) == ""
+
+
+def test_typed_default_normalisation():
+    num = type_info(Numeric(12, 2), PG)
+    assert normalise_typed_default(
+        normalise_default("'0'::numeric", "postgresql"), num, "postgresql"
+    ) == "0.00"
+    assert normalise_typed_default(
+        normalise_default("'0.00'", "mysql"), num, "mysql"
+    ) == "0.00"
+    assert normalise_typed_default(
+        normalise_default("1.50", "postgresql"), num, "postgresql"
+    ) == "1.50"
+    assert normalise_typed_default(
+        normalise_default("'1.5'", "mysql"), num, "mysql"
+    ) == "1.50"
+
+    bool_my = type_info(Boolean(), MY)
+    assert normalise_typed_default(
+        normalise_default("'1'", "mysql"), bool_my, "mysql"
+    ) == "true"
+    assert normalise_typed_default(
+        normalise_default("'0'", "mysql"), bool_my, "mysql"
+    ) == "false"
+    bool_pg = type_info(Boolean(), PG)
+    assert normalise_typed_default(
+        normalise_default("'true'::boolean", "postgresql"), bool_pg, "postgresql"
+    ) == "true"
+
+    int_my = type_info(Integer(), MY)
+    assert normalise_typed_default(
+        normalise_default("'0'", "mysql"), int_my, "mysql"
+    ) == "0"
+    assert normalise_typed_default(
+        normalise_default("'10'", "mysql"), int_my, "mysql"
+    ) == "10"
+    int_pg = type_info(Integer(), PG)
+    assert normalise_typed_default(
+        normalise_default("'2'::integer", "postgresql"), int_pg, "postgresql"
+    ) == "2"
+
+    flt = type_info(Float(), MY)
+    assert normalise_typed_default(
+        normalise_default("'1.50'", "mysql"), flt, "mysql"
+    ) == "1.5"
+
+    # string defaults keep quotes, so VARCHAR DEFAULT '123' stays a string
+    str_t = type_info(String(20), PG)
+    assert normalise_typed_default(
+        normalise_default("'123'::character varying", "postgresql"), str_t, "postgresql"
+    ) == "'123'"
+
+    # MySQL YEAR / BIT defaults are reflected with quotes / bit literals
+    year_t = type_info(mysql.YEAR(), MY)
+    assert year_t.family == "year"
+    assert normalise_typed_default(
+        normalise_default("'2024'", "mysql"), year_t, "mysql"
+    ) == "2024"
+    bit_t = type_info(mysql.BIT(4), MY)
+    assert bit_t.family == "bit"
+    assert normalise_typed_default(
+        normalise_default("b'0'", "mysql"), bit_t, "mysql"
+    ) == "0"
+    assert normalise_typed_default(
+        normalise_default("0", "mysql"), bit_t, "mysql"
+    ) == "0"
+    assert normalise_typed_default(
+        normalise_default("b'1010'", "mysql"), bit_t, "mysql"
+    ) == "10"
+
+
+def test_mysql_set_values_preserve_case():
+    info = type_info(mysql.SET("a", "b"), MY)
+    assert info.rendered == "SET('a','b')"
+    assert cmp(mysql.SET("a", "b"), mysql.SET("a", "b"), MY) == "equal"

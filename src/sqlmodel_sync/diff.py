@@ -414,8 +414,24 @@ def _diff_existing_table(
             matched_idx.add(by_name)
             continue
 
+        # Prefer an exact name + signature match before falling back to a
+        # signature-only match, and never match an actual index that another
+        # desired index has already consumed (e.g. MySQL where DESC is ignored
+        # and a plain index + a DESC index on the same column coexist).
+        if (
+            by_name is not None
+            and not at.indexes[by_name].opaque
+            and at.indexes[by_name].signature() == didx.signature()
+        ):
+            matched_idx.add(by_name)
+            continue
+
         same_sig = next(
-            (i for i, ai in enumerate(at.indexes) if not ai.opaque and ai.signature() == didx.signature()),
+            (
+                i
+                for i, ai in enumerate(at.indexes)
+                if i not in matched_idx and not ai.opaque and ai.signature() == didx.signature()
+            ),
             None,
         )
         if same_sig is not None:

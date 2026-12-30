@@ -96,6 +96,10 @@ class BaseDialect:
         t = col.type
         if t.family == "enum" and t.enum_name and self.name == "postgresql":
             return self.quote(t.enum_name)
+        if self.name == "postgresql" and t.family == "float" and t.rendered == "DOUBLE":
+            # comparison-normalized form of DOUBLE PRECISION; PostgreSQL has no
+            # bare DOUBLE type, so render the real DDL spelling.
+            return "DOUBLE PRECISION"
         return t.rendered
 
     # --------------------------------------------------------------- columns

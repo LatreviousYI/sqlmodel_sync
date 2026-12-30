@@ -481,3 +481,24 @@ def test_mysql_duplicate_check_constraint_name_is_already_exists():
     orig = Exception(3822, "Duplicate check constraint name 'ck_x'")
     exc = OperationalError("ALTER TABLE t ADD CONSTRAINT ck_x CHECK (x > 0)", {}, orig)
     assert _is_already_exists(exc) is True
+
+
+def test_index_signature_sort_and_cast_normalisation():
+    from sqlmodel_sync.ir import IndexIR
+
+    col = IndexIR(name="ix", elements=("name",), element_is_column=(True,))
+    desc = IndexIR(name="ix", elements=("name DESC",), element_is_column=(False,))
+    asc = IndexIR(name="ix", elements=("name ASC",), element_is_column=(False,))
+
+    # explicit ASC is the default direction even on PostgreSQL
+    assert col.signature() == asc.signature()
+    # PostgreSQL preserves DESC direction (reflection provides column_sorting)
+    assert col.signature() != desc.signature()
+    # MySQL / SQLite reflection cannot report direction -> ignore DESC there
+    desc_my = IndexIR(name="ix", elements=("name DESC",), element_is_column=(False,), ignore_sort=True)
+    assert desc_my.signature() == col.signature()
+
+    # PostgreSQL reflects lower(name) as lower(name::text); canonicalise casts
+    expr_a = IndexIR(name="ix", elements=("lower(name::text)",), element_is_column=(False,))
+    expr_b = IndexIR(name="ix", elements=("lower(name)",), element_is_column=(False,))
+    assert expr_a.signature() == expr_b.signature()

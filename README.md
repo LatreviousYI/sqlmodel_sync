@@ -322,6 +322,9 @@ policy = Policy(
 - 支持 `SERIAL` / `IDENTITY`、PG ENUM（`CREATE TYPE` / `ADD VALUE`）、列/表注释、`INCLUDE`/`USING`/部分索引、`NOT VALID` + 可选 `VALIDATE CONSTRAINT`。
 - `CREATE INDEX CONCURRENTLY`（`pg_create_index_concurrently`）与并发的唯一约束路径（`pg_create_unique_constraint_concurrently`）不能运行在事务块内：必须传 `Engine`（不能只传已有 `Connection`），执行器会复用该 Engine 的连接池，在提交前序事务后用 autocommit 连接执行，并把该操作标记为 `nontransactional`。传已有 `Connection` 时这些操作会抛 `SQLModelSyncError`。
 - `ALTER TYPE ... ADD VALUE` 单独在独立事务/连接中提交，保证后续操作可以使用新值。
+- 类型比较：`FLOAT` 与 `DOUBLE PRECISION` 视为同一 64 位浮点类型（`REAL`/`FLOAT(24)` 为 32 位）；`TIMESTAMP(6)` 与默认 `TIMESTAMP`（精度 6）等价，其他精度（如 `TIMESTAMP(3)`）会被识别为类型差异；`DOUBLE`/`DOUBLE PRECISION` 在 DDL 中始终输出合法的 `DOUBLE PRECISION`。
+- 索引：支持表达式索引（反射的 `lower(name::text)` 会归一化为 `lower(name)`）、`WHERE` 部分索引、`USING` 方法、`INCLUDE` 覆盖列、`DESC` 排序（读取反射 `column_sorting`）；`IndexIR.signature()` 对显式 `ASC` 与默认方向等价处理。
+- 已存在表 `ADD COLUMN` 带列注释时，会同时生成 `ALTER TABLE ... ADD COLUMN` 和 `COMMENT ON COLUMN ...` 两条语句。
 - 非默认 schema：建表语句带 `table.schema`，反射使用 `schema=`；但 `ALTER/INDEX/CONSTRAINT` 语句默认按连接 `search_path` 解析表名，多 schema 场景建议将目标 schema 放入 `search_path` 或按 schema 分库运行。
 
 ### MySQL / MariaDB
@@ -331,7 +334,12 @@ policy = Policy(
 - DDL 隐式提交、无法回滚整份计划；依赖重复执行 + 幂等分类收敛。MySQL 8 的 `ALGORITHM=INSTANT/INPLACE` 在线 DDL 提示/参数未自动注入（gh-ost/pt-osc 也不在库内实现），大表修改可用 `allow_expensive=False` + 行数阈值先在 `plan` 阶段拦住。
 - MySQL 会为外键列自动创建索引；反射层通过列/名称启发式识别为隐式索引，仅作为 notice，不当作 drift，也不会删除。
 - 反射会把唯一约束同时报告为唯一索引；反射层已通过 `duplicates_constraint` / 名称映射去重。
-- MySQL 反射的字符类型会带 `COLLATE utf8mb4_...` 后缀；本库在类型比较时忽略 collation/字符集后缀，**不管理列级/表级 collation 变更**（显式 collation 不会触发 ALTER）。
+- MySQL 反射的字符类型会带 `COLLATE utf8mb4_...` 后缀；本库在类型比较时忽略 collation/字符集后缀，**不管理列级/表级 collation 变更**（显式 collation 不会触发 ALTER）。对带自定义 collation 的已有列执行 `MODIFY COLUMN` 时，本库不会回写 collation（可能回到表默认值），这类表建议人工核对。
+- 类型比较：MySQL 裸 `FLOAT` 按 32 位单精度、`DOUBLE`/`REAL` 按 64 位处理（`FLOAT(24)` 32 位、`FLOAT(53)` 64 位）；`INTEGER UNSIGNED` 等无符号类型按整数位宽分类，有符号↔无符号视为 `cast`；`YEAR`、`BIT` 单独成族。
+- 默认值归一化（按列类型）：`BOOLEAN` 的 `true`/`false` 与 `'1'`/`'0'` 等价；`INTEGER`/`DECIMAL`/`FLOAT` 的 `'0'`/`'0.00'` 等按数值与小数位归一化；`YEAR` 的 `'2024'`→`2024`；`BIT` 的 `b'0'`/`0` 按数值归一化；`VARCHAR` 默认 `'123'` 保留引号，不会被当成数字。
+- MySQL 反射会丢失 `BIT` 列的默认值（SQLAlchemy 返回 None），本库会回查 `information_schema.COLUMNS.COLUMN_DEFAULT` 作为兜底。
+- 表达式默认值（如 `uuid()`、`(1 + 2)`、`json_object()`）在 MySQL DDL 中自动加括号（`DEFAULT (uuid())`），以满足 MySQL 8.0.13+ 的表达式默认值语法。
+- `SET('a','b')` 类型编译时只大写类型关键字、保留字面量大小写；反射的 `column_sorting` 缺失时按约定忽略索引 `ASC/DESC` 方向差异（仅按列/表达式定义匹配）。
 - CHECK 约束反射会把每个比较项包一层括号（如 `((`age` is null) or (`age` >= 0))`），字符串字面量前还会带 `_utf8mb4` 字符集前缀（如 `_utf8mb4'admin'`）；表达式规范化会去掉标识符引号、简单谓词括号、字符集前缀及逗号/括号空白，确保与模型声明幂等匹配。
 - PostgreSQL 会把 `identity_code IN ('admin','manager','expert')` 反射成 `identity_code::text = ANY (ARRAY['admin'::character varying, ...]::text[])`；`canonical_expr` 也会将其归一化回 `identity_code in ('admin','manager','expert')`，避免 unnamed CHECK 在下次同步时重复尝试添加（重名冲突）。
 
@@ -353,6 +361,8 @@ policy = Policy(
 - 传入已有 `Connection` 时，库会管理事务边界（可能 commit/rollback），生产建议传 `Engine`。
 - 多 schema 的 `ALTER` 语句限定见上。
 - `normalise_default` / 类型比较是尽力而为的方言归一化；无法可靠比较时宁可报告也不自动改。
+- 生成列/复杂 CHECK 的表达式比较基于规范化文本（去引号、去部分括号、去 PG cast）；PostgreSQL 反射生成列时可能把 `first || ' ' || last` 展开为 `(((first)::text || ' '::text) || (last)::text)`，可能仍被报告为“生成列定义变化”（D 级、只报告、永不自动改），不影响数据与表结构。
+- 修改被外键/复杂 CHECK 引用的列类型时，PostgreSQL / MySQL 可能要求先删除并重建依赖约束；本库不会自动拆装外键约束，这类变更会由数据库报错或需要人工迁移脚本。
 
 ## 手动测试：真实创建数据表
 
@@ -447,7 +457,7 @@ $env:SQLMODEL_SYNC_TEST_MYSQL_DSN = "mysql+pymysql://root:pass@host:3306/"
 ## 测试
 
 ```bash
-# 本地测试（不连外部数据库）：62 passed, 44 skipped（live 用例自动跳过）
+# 本地测试（不连外部数据库）：68 passed, 50 skipped（live 用例自动跳过）
 python -m pytest
 
 # 真实 PostgreSQL + MySQL 集成测试
@@ -462,7 +472,7 @@ python -m pytest
 - DDL 渲染：PostgreSQL 与 MySQL 的建表、ALTER、索引、约束、NOT VALID/VALIDATE、CONCURRENTLY、并发唯一约束、完整 MODIFY、表注释、约束放松。
 - 端到端（真实 SQLite）：SQLModel 关系/多对多中间表/唯一索引/CHECK、首次建库与幂等、create_all 兼容、加列阻塞与回填、可空/默认值重建、收窄/跨族转换预检、数值精度预检、唯一/FK/CHECK 重建、表/列改名（含与重建组合）、额外对象永不删除、循环/自引用外键、表达式/部分索引幂等、行数阈值、约束放松、verification/history、文件锁。
 - 异步（`async_sync_schema`）：SQLite + aiosqlite（建表、幂等、事务重建、阻塞）、PostgreSQL + psycopg async / asyncpg（建表、字段修改、阻塞、幂等、`CONCURRENTLY` 并发索引与并发唯一约束、`verify_after_apply`）、MySQL + aiomysql / asyncmy（建表、字段修改、阻塞、幂等、AUTOCOMMIT 下审计历史持久化）。
-- 真实数据库参数化（`tests/test_live_dialects.py`，44 个用例；同时运行两种方言时 39 passed / 5 按方言跳过）：每个用例在 PostgreSQL 临时 schema 或 MySQL 临时 database 中运行并清理，覆盖建表/关系/约束执行、新增带注释列、幂等、unnamed CHECK `IN (...)` 反射归一化（MySQL `_utf8mb4` / PG `= ANY(ARRAY)`）、时间字段默认值（`func.now()` / `CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）、加列与 NOT NULL 阻塞/回填、放宽/收紧/收窄/跨族转换与预检、唯一/FK/CHECK 新增与替换、索引/约束替换、表/列改名、额外对象保留、PG 枚举与 NOT VALID/VALIDATE、PG 并发索引与并发唯一约束、MySQL 完整 `MODIFY`/注释/ENUM 幂等、advisory lock/`GET_LOCK` 跳过。
+- 真实数据库参数化（`tests/test_live_dialects.py`，50 个用例；同时运行两种方言时 45 passed / 5 按方言跳过）：每个用例在 PostgreSQL 临时 schema 或 MySQL 临时 database 中运行并清理，覆盖建表/关系/约束执行、新增带注释列、幂等、PG/MySQL 方言专属类型（JSONB/ARRAY/INET/…、YEAR/BIT/SET/ENUM/…）、布尔/数值/浮点/时间/YEAR/BIT/表达式默认值、表达式/部分/DESC/INCLUDE/USING 索引、unnamed CHECK `IN (...)` 反射归一化（MySQL `_utf8mb4` / PG `= ANY(ARRAY)`）、时间字段默认值（`func.now()` / `CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）、加列与 NOT NULL 阻塞/回填、放宽/收紧/收窄/跨族转换与预检、唯一/FK/CHECK 新增与替换、索引/约束替换、表/列改名、额外对象保留、PG 枚举与 NOT VALID/VALIDATE、PG 并发索引与并发唯一约束、MySQL 完整 `MODIFY`/注释/ENUM 幂等、advisory lock/`GET_LOCK` 跳过。
 
 ## 开发
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from ..errors import UnsupportedChangeError
 from ..ir import ColumnIR, EnumIR, ForeignKeyIR, IndexIR, TableIR
 from .base import BaseDialect, quote_literal
@@ -27,12 +29,39 @@ class MySQLDialect(BaseDialect):
         if not col.nullable:
             parts.append("NOT NULL")
         if col.default is not None and col.computed is None:
-            parts.append(f"DEFAULT {col.default}")
+            parts.append(f"DEFAULT {self._render_default(col.default)}")
         if col.autoincrement and col.computed is None:
             parts.append("AUTO_INCREMENT")
         if col.comment is not None:
             parts.append(f"COMMENT {quote_literal(col.comment)}")
         return " ".join(parts)
+
+
+    def _render_default(self, default: str) -> str:
+        """Render a server default expression for MySQL DDL.
+
+        MySQL requires parentheses around non-literal expression defaults
+        (e.g. ``(uuid())``, ``(1 + 2)``).  Our comparison normaliser strips
+        outer parentheses, so restore them here when needed.
+        """
+        s = str(default).strip()
+        low = s.lower()
+        if not s:
+            return s
+        if re.fullmatch(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", low):
+            return s
+        if (s.startswith("'") and s.endswith("'")) or low in ("null", "true", "false"):
+            return s
+        if re.fullmatch(r"[bB]'[01]+'", s):
+            return s
+        if re.match(
+            r"^(?:current_(?:timestamp|date|time)|utc_(?:timestamp|date|time)|now\s*\(|localtime)",
+            low,
+        ):
+            return s
+        if low.startswith("(") and low.endswith(")"):
+            return s
+        return f"({s})"
 
     def _table_suffix(self, table: TableIR) -> str:
         if table.comment is not None:

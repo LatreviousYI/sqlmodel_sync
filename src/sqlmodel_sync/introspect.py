@@ -6,7 +6,7 @@ import json
 import warnings
 from typing import Any, Iterable
 
-from sqlalchemy import inspect, types as sa_types
+from sqlalchemy import inspect, text as sql_text, types as sa_types
 from sqlalchemy.engine import Connection, Dialect
 from sqlalchemy.exc import SAWarning
 
@@ -21,7 +21,7 @@ from .ir import (
     UniqueConstraintIR,
     normalise_fk_action,
 )
-from .types import normalise_default, type_info
+from .types import normalise_default, normalise_typed_default, type_info
 
 
 def from_database(
@@ -82,15 +82,45 @@ def _table_ir(
     pk_columns = tuple(pk_info.get("constrained_columns") or ())
     pk_name = pk_info.get("name")
 
+    # SQLAlchemy's MySQL reflection currently drops BIT column defaults (it
+    # returns None even though information_schema.COLUMNS.COLUMN_DEFAULT has
+    # e.g. "b'0'").  Fetch raw defaults as a fallback for those columns.
+    mysql_bit_defaults: dict[str, str] = {}
+    if dialect.name in ("mysql", "mariadb"):
+        try:
+            rows = conn.execute(
+                sql_text(
+                    "SELECT COLUMN_NAME, COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = COALESCE(:schema, DATABASE()) AND TABLE_NAME = :table"
+                ),
+                {"schema": schema, "table": name},
+            ).mappings().all()
+            for row in rows:
+                cname = row["COLUMN_NAME"]
+                raw_col = next((c for c in raw_columns if c["name"] == cname), None)
+                if (
+                    row["COLUMN_DEFAULT"] is not None
+                    and raw_col is not None
+                    and raw_col.get("default") is None
+                    and type_info(raw_col["type"], dialect).family == "bit"
+                ):
+                    mysql_bit_defaults[cname] = str(row["COLUMN_DEFAULT"])
+        except Exception:
+            mysql_bit_defaults = {}
+
     columns: list[ColumnIR] = []
     for col in raw_columns:
         cname = col["name"]
         is_pk = cname in pk_columns
         tinfo = type_info(col["type"], dialect)
-        default_sql = normalise_default(col.get("default"), dialect.name)
+        raw_default = col.get("default")
+        if raw_default is None and cname in mysql_bit_defaults:
+            raw_default = mysql_bit_defaults[cname]
+        default_sql = normalise_default(raw_default, dialect.name)
         if is_pk and default_sql and default_sql.startswith("nextval("):
             # PostgreSQL serial / identity sequence default is implementation detail.
             default_sql = None
+        default_sql = normalise_typed_default(default_sql, tinfo, dialect.name)
         identity = col.get("identity")
         auto = bool(col.get("autoincrement") is True or identity or (is_pk and default_sql is None and tinfo.family == "integer"))
         computed = col.get("computed")
@@ -206,16 +236,40 @@ def _index_ir(idx: dict, dialect: Dialect) -> IndexIR:
     is_cols: list[bool] = []
     col_names = list(idx.get("column_names") or [])
     expressions = list(idx.get("expressions") or [])
+    sorting = idx.get("column_sorting") or {}
+
+    def _direction(key) -> str | None:
+        value = sorting.get(key)
+        if value is None:
+            value = sorting.get(str(key))
+        if isinstance(value, (tuple, list)):
+            return str(value[0]).lower() if value else None
+        if isinstance(value, str):
+            return value.lower()
+        return None
+
     for cname in col_names:
         if cname is not None:
-            elements.append(str(cname))
-            is_cols.append(True)
+            if _direction(cname) == "desc":
+                # PostgreSQL reports descending column order separately from
+                # column_names; represent it the same way as a model .desc().
+                elements.append(f"{cname} DESC")
+                is_cols.append(False)
+            else:
+                elements.append(str(cname))
+                is_cols.append(True)
         elif expressions:
             expr = expressions.pop(0)
-            elements.append(_compile_sql(expr, dialect))
+            expr_text = _compile_sql(expr, dialect)
+            if _direction(expr_text) == "desc" or _direction(expr) == "desc":
+                expr_text = f"{expr_text} DESC"
+            elements.append(expr_text)
             is_cols.append(False)
     for expr in expressions:
-        elements.append(_compile_sql(expr, dialect))
+        expr_text = _compile_sql(expr, dialect)
+        if _direction(expr_text) == "desc" or _direction(expr) == "desc":
+            expr_text = f"{expr_text} DESC"
+        elements.append(expr_text)
         is_cols.append(False)
 
     where = None
@@ -232,6 +286,8 @@ def _index_ir(idx: dict, dialect: Dialect) -> IndexIR:
             using = str(value).lower()
         elif lk == "include" or lk.endswith("_include"):
             include = tuple(str(c) for c in value)
+    if include == () and idx.get("include_columns"):
+        include = tuple(str(c) for c in idx.get("include_columns") or ())
 
     return IndexIR(
         name=idx.get("name"),
@@ -242,6 +298,7 @@ def _index_ir(idx: dict, dialect: Dialect) -> IndexIR:
         using=using,
         include=include,
         explicit_name=bool(idx.get("name")),
+        ignore_sort=dialect.name in ("mysql", "mariadb", "sqlite"),
     )
 
 

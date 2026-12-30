@@ -2,6 +2,16 @@
 
 All notable changes to `sqlmodel-sync` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **Dialect-specific types & defaults audit (real PostgreSQL + MySQL)**
+  - PostgreSQL: `FLOAT`/`DOUBLE PRECISION`/`REAL` size comparison (32/64-bit), `DOUBLE` DDL rendering, `TIMESTAMP(n)` precision normalization (only precision 6 equals default), `ADD COLUMN ... COMMENT` now emits `COMMENT ON COLUMN`, index `DESC`/expression/partial (`WHERE`)/`INCLUDE`/`USING` reflection and idempotent matching.
+  - MySQL: type-aware default normalization for BOOLEAN (`'1'`/`'0'` ↔ true/false), INTEGER/DECIMAL/FLOAT (`'0'`/`'0.00'`), YEAR and BIT; fallback to `information_schema.COLUMNS` for BIT defaults dropped by SQLAlchemy reflection; expression defaults wrapped in parentheses in DDL; `SET` literal case preserved; unsigned numeric types classified correctly; expression/descending index reflection no longer produces false drift (direction ignored where reflection cannot report it); same-name same-signature index matching no longer consumes another index's slot.
+  - Default normalization split into `normalise_default()` + type-aware `normalise_typed_default()`: quoted numeric/boolean string defaults are no longer rendered unquoted (e.g. `VARCHAR DEFAULT '123'` stays quoted).
+- Added live tests for PG/MySQL dialect-specific types, boolean/numeric/float/YEAR/BIT/expression defaults, expression/partial/desc/INCLUDE/USING indexes, and add-column comments.
+
 ## [0.1.1] - 2026-12-29
 
 ### Fixed
