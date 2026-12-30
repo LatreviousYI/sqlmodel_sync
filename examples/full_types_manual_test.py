@@ -67,7 +67,7 @@ def _prepare_target(dsn: str):
             f"(isolated schema {schema!r})"
         )
         cleanup = f'DROP SCHEMA IF EXISTS "{schema}" CASCADE;'
-        return engine, admin, description, cleanup
+        return engine, admin, description, cleanup, "SQLMODEL_SYNC_TARGET_SCHEMA", schema
 
     if backend == "mysql":
         admin = create_engine(dsn, pool_pre_ping=True)
@@ -79,7 +79,7 @@ def _prepare_target(dsn: str):
         engine = create_engine(url.set(database=database), pool_pre_ping=True)
         description = f"MySQL {url.host}:{url.port or 3306} (isolated database {database!r})"
         cleanup = f"DROP DATABASE IF EXISTS `{database}`;"
-        return engine, admin, description, cleanup
+        return engine, admin, description, cleanup, "SQLMODEL_SYNC_TARGET_DATABASE", database
 
     raise SystemExit(
         f"this manual test supports only PostgreSQL and MySQL, got DSN backend {backend!r}"
@@ -219,7 +219,7 @@ def main() -> int:
         return 2
 
     try:
-        engine, admin, description, cleanup = _prepare_target(dsn)
+        engine, admin, description, cleanup, target_env, target_name = _prepare_target(dsn)
     except OperationalError as exc:
         message = str(exc)
         print("Database connection failed; check SQLMODEL_SYNC_TYPES_DSN.")
@@ -276,6 +276,9 @@ def main() -> int:
         print("\nTables and sample rows were left in place for manual inspection.")
         print("Cleanup SQL:")
         print(f"  {cleanup}")
+        print("\nNext: test altering these tables to v2 (lengths/comments/defaults/etc.):")
+        print(f"  $env:{target_env} = '{target_name}'")
+        print("  .venv\\Scripts\\python.exe examples\\full_types_alter_test.py")
 
     return status
 

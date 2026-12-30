@@ -1121,3 +1121,24 @@ def test_live_unnamed_check_in_list_is_idempotent(live_db):
             )
 
     assert_no_ops(sync_schema(engine, v2), allow_notices=(dialect == "mysql"))
+
+
+def test_live_add_column_with_comment(live_db):
+    dialect, engine, _ns = live_db
+    v1 = MetaData()
+    Table("t", v1, Column("id", Integer, primary_key=True))
+    sync_schema(engine, v1)
+
+    v2 = MetaData()
+    Table(
+        "t", v2,
+        Column("id", Integer, primary_key=True),
+        Column("note", String(40), nullable=True, comment="note v2"),
+    )
+    result = sync_schema(engine, v2)
+    assert len(result.blocked) == 0, [op.block_reason for op in result.blocked]
+    assert result.skipped == []
+    assert [op.kind for op in result.applied] == ["AddColumn"]
+    tcols = cols(engine, "t")
+    assert tcols["note"].get("comment") == "note v2"
+    assert_no_ops(sync_schema(engine, v2), allow_notices=(dialect == "mysql"))

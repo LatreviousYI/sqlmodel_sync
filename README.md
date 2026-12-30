@@ -399,6 +399,43 @@ $env:SQLMODEL_SYNC_TYPES_DSN = 'mysql+pymysql://root:pass@host:3306/'
 
 脚本会执行两次 `sync_schema()` 验证幂等、打印反射后的列类型/默认值/索引/唯一约束/外键/CHECK、插入样例行验证数据库默认值并验证 CHECK 能拒绝非法数据；第二步不是空计划或最终 `plan` 仍有差异时返回非零退出码。
 
+### 修改已有表字段属性（v1 → v2）
+
+[examples/full_types_models_v2.py](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/examples/full_types_models_v2.py) 是同一组表的“下一版本”模型，[examples/full_types_alter_test.py](https://github.com/LatreviousYI/sqlmodel_sync/blob/main/examples/full_types_alter_test.py) 会对刚才由 `full_types_manual_test.py` 创建的真实表执行属性修改，并逐项验证修改结果、幂等性和已有数据保留。**必须先运行一次 `full_types_manual_test.py`**。
+
+```powershell
+# 沿用创建脚本的 DSN
+$env:SQLMODEL_SYNC_TYPES_DSN = 'postgresql+psycopg://user:pass@host:5432/postgres'
+# 如果只存在一个 sqlmodel_sync_types_* schema 会自动选择；否则设置：
+$env:SQLMODEL_SYNC_TARGET_SCHEMA = 'sqlmodel_sync_types_...'
+.venv\Scripts\python.exe examples\full_types_alter_test.py
+
+# MySQL 同理（自动选择或设置 TARGET_DATABASE / --database）
+$env:SQLMODEL_SYNC_TYPES_DSN = 'mysql+pymysql://root:pass@host:3306/'
+$env:SQLMODEL_SYNC_TARGET_DATABASE = 'sqlmodel_sync_types_...'
+.venv\Scripts\python.exe examples\full_types_alter_test.py
+```
+
+v2 相比 v1 的改动（全部是默认 Policy 下可自动执行的 A/M 级操作）：
+
+- **长度放宽**：`alltypes_parent.name` 64→128、`alltypes_child.name` 100→200、`nullable_text` 200→300、`char_code` CHAR(8)→CHAR(12)、`server_default_text` 32→64、`unique_text` 40→60、`unique_index_text` 40→80、`alltypes_tag.label` 32→64
+- **数值精度放宽**：`amount`、`price` `NUMERIC(12,2)→NUMERIC(14,2)`
+- **默认值变更**：`status` `'draft'→'active'`、`server_default_text` `'default-value'→'new-default'`、`enum_val` `'draft'→'active'`（CHECK / ENUM 仍合法）
+- **可空性放松**：`bool_flag` `NOT NULL→NULL`
+- **注释新增/修改**：`alltypes_child` 的 name/nullable_text/notes/char_code/small_int/big_int/float_val/bool_flag/price/status/server_default_text/unique_text/unique_index_text/json_data/binary_data/uuid_val/enum_val/date_val/time_val/created_at/updated_at，以及父表/标签/Profile 的多列注释；`alltypes_parent`、`alltypes_child` 表注释
+- **新增可空列**：`alltypes_child.remarks VARCHAR(120)`（带注释）
+- 未改动：主键、外键、唯一性、索引定义、CHECK、枚举值和关系
+
+脚本会用默认 `Policy()` 执行 `sync_schema(..., models=ALL_TYPES_MODELS_V2)`，预期 PostgreSQL 和 MySQL 都是 `applied=31, blocked=0, skipped=0`（MySQL 另有 2 条外键自动索引 notice）；然后验证：
+
+- 第二次同步零操作（幂等）
+- 反射到的长度/精度/可空/默认值/注释/新增列全部符合 v2（逐项输出 OK/FAIL）
+- 已有行数不变、样例行原值不变（改默认值不会改已有数据）
+- 插入一条只给 `(parent_id, name)` 的新行：`status=active`、`server_default_text=new-default`、`enum_val=active`
+- 最后 `mode="plan"` 无剩余差异；表和数据保留供检查，并打印清理 SQL
+
+> `full_types_models.py` 与 `full_types_models_v2.py` 使用相同表名，必须分别在独立进程运行（不要把两个模块 import 到同一个进程）；如果存在多个 `sqlmodel_sync_types_*` 目标，自动识别会报错并列出候选，按提示设置 `SQLMODEL_SYNC_TARGET_SCHEMA` / `SQLMODEL_SYNC_TARGET_DATABASE` 或传 `--schema` / `--database` 即可。
+
 如果只想跑 pytest 里现成的真实数据库用例（注意：用例结束会自动删除临时 schema/数据库）：
 
 ```powershell
@@ -410,7 +447,7 @@ $env:SQLMODEL_SYNC_TEST_MYSQL_DSN = "mysql+pymysql://root:pass@host:3306/"
 ## 测试
 
 ```bash
-# 本地测试（不连外部数据库）：61 passed, 42 skipped（live 用例自动跳过）
+# 本地测试（不连外部数据库）：62 passed, 44 skipped（live 用例自动跳过）
 python -m pytest
 
 # 真实 PostgreSQL + MySQL 集成测试
@@ -425,7 +462,7 @@ python -m pytest
 - DDL 渲染：PostgreSQL 与 MySQL 的建表、ALTER、索引、约束、NOT VALID/VALIDATE、CONCURRENTLY、并发唯一约束、完整 MODIFY、表注释、约束放松。
 - 端到端（真实 SQLite）：SQLModel 关系/多对多中间表/唯一索引/CHECK、首次建库与幂等、create_all 兼容、加列阻塞与回填、可空/默认值重建、收窄/跨族转换预检、数值精度预检、唯一/FK/CHECK 重建、表/列改名（含与重建组合）、额外对象永不删除、循环/自引用外键、表达式/部分索引幂等、行数阈值、约束放松、verification/history、文件锁。
 - 异步（`async_sync_schema`）：SQLite + aiosqlite（建表、幂等、事务重建、阻塞）、PostgreSQL + psycopg async / asyncpg（建表、字段修改、阻塞、幂等、`CONCURRENTLY` 并发索引与并发唯一约束、`verify_after_apply`）、MySQL + aiomysql / asyncmy（建表、字段修改、阻塞、幂等、AUTOCOMMIT 下审计历史持久化）。
-- 真实数据库参数化（`tests/test_live_dialects.py`，42 个用例；同时运行两种方言时 37 passed / 5 按方言跳过）：每个用例在 PostgreSQL 临时 schema 或 MySQL 临时 database 中运行并清理，覆盖建表/关系/约束执行、幂等、unnamed CHECK `IN (...)` 反射归一化（MySQL `_utf8mb4` / PG `= ANY(ARRAY)`）、时间字段默认值（`func.now()` / `CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）、加列与 NOT NULL 阻塞/回填、放宽/收紧/收窄/跨族转换与预检、唯一/FK/CHECK 新增与替换、索引/约束替换、表/列改名、额外对象保留、PG 枚举与 NOT VALID/VALIDATE、PG 并发索引与并发唯一约束、MySQL 完整 `MODIFY`/注释/ENUM 幂等、advisory lock/`GET_LOCK` 跳过。
+- 真实数据库参数化（`tests/test_live_dialects.py`，44 个用例；同时运行两种方言时 39 passed / 5 按方言跳过）：每个用例在 PostgreSQL 临时 schema 或 MySQL 临时 database 中运行并清理，覆盖建表/关系/约束执行、新增带注释列、幂等、unnamed CHECK `IN (...)` 反射归一化（MySQL `_utf8mb4` / PG `= ANY(ARRAY)`）、时间字段默认值（`func.now()` / `CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`）、加列与 NOT NULL 阻塞/回填、放宽/收紧/收窄/跨族转换与预检、唯一/FK/CHECK 新增与替换、索引/约束替换、表/列改名、额外对象保留、PG 枚举与 NOT VALID/VALIDATE、PG 并发索引与并发唯一约束、MySQL 完整 `MODIFY`/注释/ENUM 幂等、advisory lock/`GET_LOCK` 跳过。
 
 ## 开发
 

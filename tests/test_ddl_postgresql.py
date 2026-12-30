@@ -191,6 +191,23 @@ def test_pg_replace_fk():
 
 
 
+def test_pg_add_column_with_comment():
+    from sqlmodel_sync.ops import AddColumnOp
+
+    actual = MetaData()
+    Table("t", actual, Column("id", Integer, primary_key=True))
+    desired = MetaData()
+    Table(
+        "t", desired,
+        Column("id", Integer, primary_key=True),
+        Column("note", String(30), nullable=True, comment="extra note"),
+    )
+    plan = build(actual, desired)
+    op = next(o for o in plan.ops if isinstance(o, AddColumnOp))
+    assert op.statements[0].startswith("ALTER TABLE t ADD COLUMN note VARCHAR(30)")
+    assert op.statements[1] == "COMMENT ON COLUMN t.note IS 'extra note'"
+
+
 def test_pg_table_comment_change():
     from sqlmodel_sync.ops import SetTableCommentOp
 

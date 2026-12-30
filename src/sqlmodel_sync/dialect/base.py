@@ -427,6 +427,11 @@ class BaseDialect:
         elif isinstance(op, AddColumnOp):
             assert op.column is not None
             stmts = [self.add_column_sql(op.table_name, op.column)]
+            if self.name == "postgresql" and op.column.comment is not None:
+                stmts.append(
+                    f"COMMENT ON COLUMN {self.qtable(op.table_name)}.{self.quote(op.column.name)} "
+                    f"IS {quote_literal(op.column.comment)}"
+                )
         elif isinstance(op, RenameColumnOp):
             stmts = [self.rename_column_sql(op.table_name, op.old_name, op.new_name)]
         elif isinstance(op, AlterColumnOp):
