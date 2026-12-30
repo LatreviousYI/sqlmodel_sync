@@ -234,3 +234,30 @@ def test_pg_double_renders_double_precision():
     sql = "\n".join(create.statements)
     assert "d DOUBLE PRECISION" in sql
     assert "d DOUBLE," not in sql
+
+
+def test_pg_new_table_fk_to_unique_index_is_deferred():
+    desired = MetaData()
+    parent = Table(
+        "service_item", desired,
+        Column("id", String(36), primary_key=True),
+        Column("code", String(50), nullable=False),
+    )
+    Index("ix_service_item_code", parent.c.code, unique=True)
+    Table(
+        "service_item_capability", desired,
+        Column("id", String(36), primary_key=True),
+        Column("service_item_code", String(50), ForeignKey("service_item.code")),
+    )
+    plan = build(MetaData(), desired)
+    child_create = next(
+        op for op in plan.ops
+        if isinstance(op, CreateTableOp) and op.table.name == "service_item_capability"
+    )
+    assert "FOREIGN KEY" not in "\n".join(child_create.statements)
+    fk_pos = next(i for i, op in enumerate(plan.ops) if isinstance(op, AddForeignKeyOp))
+    idx_pos = next(
+        i for i, op in enumerate(plan.ops)
+        if isinstance(op, CreateIndexOp) and op.index.name == "ix_service_item_code"
+    )
+    assert idx_pos < fk_pos

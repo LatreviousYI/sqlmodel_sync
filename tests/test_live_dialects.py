@@ -22,6 +22,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -951,7 +952,11 @@ def test_live_async_create_modify_block_idempotent(live_async_db):
         try:
             r1 = await async_sync_schema(async_engine, v1)
             assert len(r1.blocked) == 0
-            assert sorted(op.kind for op in r1.applied) == ["CreateIndex", "CreateTable", "CreateTable"]
+            expected_kinds = ["CreateIndex", "CreateTable", "CreateTable"]
+            if dialect == "mysql":
+                # MySQL defers new-table FKs until referenced tables/indexes exist
+                expected_kinds = ["AddForeignKey", *expected_kinds]
+            assert sorted(op.kind for op in r1.applied) == sorted(expected_kinds)
             assert r1.history_recorded is True
             insp = inspect(check_engine)
             assert {"parent", "child", "_sqlmodel_sync_log"} <= set(insp.get_table_names())
@@ -1296,3 +1301,60 @@ def test_live_dialect_specific_types_idempotent(live_db):
     assert first.skipped == []
     assert [op.kind for op in first.applied] == ["CreateTable"]
     assert_no_ops(sync_schema(engine, m), allow_notices=(dialect == "mysql"))
+
+
+def test_live_fk_to_unique_index_fresh_and_half_migrated(live_db):
+    dialect, engine, _ns = live_db
+
+    def make_meta(parent: str, child: str) -> MetaData:
+        m = MetaData()
+        t = Table(
+            parent, m,
+            Column("id", String(36), primary_key=True),
+            Column("code", String(50), nullable=False),
+        )
+        Index(f"ix_{parent}_code", t.c.code, unique=True)
+        Table(
+            child, m,
+            Column("id", String(36), primary_key=True),
+            Column("parent_code", String(50), ForeignKey(f"{parent}.code")),
+        )
+        return m
+
+    # --- fresh database: parent unique index is a separate CreateIndexOp ---
+    fresh = make_meta("fk_parent", "fk_child")
+    first = sync_schema(engine, fresh)
+    assert len(first.blocked) == 0 and first.skipped == [], [s.describe() for s in first.skipped]
+    assert [op.kind for op in first.applied].count("CreateTable") == 2
+    insp = inspect(engine)
+    assert any(i["name"] == "ix_fk_parent_code" and i["unique"] for i in insp.get_indexes("fk_parent"))
+    assert any(
+        f["referred_table"] == "fk_parent" and f["referred_columns"] == ["code"]
+        for f in insp.get_foreign_keys("fk_child")
+    )
+    assert_no_ops(sync_schema(engine, fresh), allow_notices=(dialect == "mysql"))
+
+    # --- half-migrated: parent table exists but its unique index is missing ---
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE fk_half_parent (id VARCHAR(36) PRIMARY KEY, code VARCHAR(50) NOT NULL)"
+        )
+    half = make_meta("fk_half_parent", "fk_half_child")
+    include = ["fk_half_parent", "fk_half_child"]
+    retry = sync_schema(engine, half, include=include)
+    assert len(retry.blocked) == 0 and retry.skipped == [], [s.describe() for s in retry.skipped]
+    assert any(op.kind == "CreateIndex" for op in retry.applied)
+    assert any(op.kind == "AddForeignKey" for op in retry.applied)
+    insp = inspect(engine)
+    assert any(
+        i["name"] == "ix_fk_half_parent_code" and i["unique"]
+        for i in insp.get_indexes("fk_half_parent")
+    )
+    assert any(
+        f["referred_table"] == "fk_half_parent" and f["referred_columns"] == ["code"]
+        for f in insp.get_foreign_keys("fk_half_child")
+    )
+    assert_no_ops(
+        sync_schema(engine, half, include=include),
+        allow_notices=(dialect == "mysql"),
+    )

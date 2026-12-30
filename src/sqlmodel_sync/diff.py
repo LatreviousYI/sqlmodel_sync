@@ -168,16 +168,19 @@ def diff_schema(desired: SchemaIR, actual: SchemaIR, dialect: BaseDialect, polic
         skip_sigs: list[tuple] = []
         deferred_fks: list[ForeignKeyIR] = []
         for fk in dt.foreign_keys:
-            if dialect.name != "sqlite" and fk.ref_table != tname and fk.ref_table in cyclic:
-                skip_sigs.append(fk.signature())
-                deferred_fks.append(fk)
-            elif not _fk_target_exists(fk, desired_tables, actual_tables, new_names):
+            if not _fk_target_exists(fk, desired_tables, actual_tables, new_names):
                 skip_sigs.append(fk.signature())
                 plan.skipped.append(
                     SkippedChange(Level.ADD, tname, f"foreign key {fk.columns} -> {fk.ref_table}({fk.ref_columns})",
                                   "referenced table/columns not found in metadata or database "
                                   "(include the referenced model)")
                 )
+                continue
+            if not _can_inline_new_table_fk(
+                tname, fk, dialect.name, desired_tables, actual_tables, new_names, cyclic
+            ):
+                skip_sigs.append(fk.signature())
+                deferred_fks.append(fk)
         if not policy.create_tables:
             plan.skipped.append(
                 SkippedChange(Level.ADD, tname, f"create table {tname}", "create_tables policy disabled")
@@ -687,6 +690,69 @@ def _diff_existing_table(
     plan.ops.extend(table_ops)
     plan.skipped.extend(skips)
     plan.notices.extend(notices)
+
+
+
+def _can_inline_new_table_fk(
+    table_name: str,
+    fk: ForeignKeyIR,
+    dialect_name: str,
+    desired_tables: dict[str, TableIR],
+    actual_tables: dict[str, TableIR],
+    new_names: list[str],
+    cyclic: set[str],
+) -> bool:
+    """Whether a FK can safely be emitted inside the new table's CREATE TABLE.
+
+    The foreign key can only be inlined when the referenced columns are already
+    backed by a unique key that exists *before* the FK is checked:
+
+    * MySQL: always defer FKs for newly created tables.  MySQL validates the
+      referenced key during CREATE TABLE, but a referenced column whose
+      uniqueness comes from a separate unique index (``Field(unique=True,
+      index=True)`` -> CREATE UNIQUE INDEX later in the plan) has no index yet.
+      Deferring all new-table FKs to AddForeignKeyOp lets the planner create
+      every table, index and unique constraint first.  This also covers
+      self-references to a separate unique index and half-migrated retries.
+    * PostgreSQL: defer cyclic FKs, and any FK whose target is not covered by an
+      inlined PRIMARY KEY / UNIQUE constraint (or an already existing unique
+      constraint/index on an existing target table).  FKs to an inlined PK or
+      UNIQUE constraint remain inline as before.
+    * SQLite: allows forward references; keep existing inline behaviour.
+    """
+    if dialect_name == "sqlite":
+        return True
+    if dialect_name in ("mysql", "mariadb"):
+        return False
+
+    if dialect_name == "postgresql":
+        if fk.ref_table != table_name and fk.ref_table in cyclic:
+            return False
+        ref_cols = tuple(fk.ref_columns)
+        if fk.ref_table in new_names:
+            target = desired_tables.get(fk.ref_table)
+            if target is None:
+                return False
+            if tuple(target.primary_key) == ref_cols:
+                return True
+            return any(tuple(u.columns) == ref_cols for u in target.unique_constraints)
+        target = actual_tables.get(fk.ref_table)
+        if target is None:
+            return False
+        if tuple(target.primary_key) == ref_cols:
+            return True
+        if any(tuple(u.columns) == ref_cols for u in target.unique_constraints):
+            return True
+        return any(
+            idx.unique
+            and not idx.opaque
+            and idx.column_names is not None
+            and tuple(idx.column_names) == ref_cols
+            and idx.where is None
+            and idx.using is None
+            for idx in target.indexes
+        )
+    return True
 
 
 # ---------------------------------------------------------------------------

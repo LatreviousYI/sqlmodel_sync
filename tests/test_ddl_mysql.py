@@ -1,6 +1,7 @@
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -16,6 +17,7 @@ from sqlmodel_sync.desired import from_metadata
 from sqlmodel_sync.dialect import get_dialect
 from sqlmodel_sync.diff import diff_schema
 from sqlmodel_sync.ops import (
+    AddForeignKeyOp,
     AlterColumnOp,
     CreateIndexOp,
     CreateTableOp,
@@ -179,3 +181,86 @@ def test_mysql_relax_constraint_ddl():
     assert uq.statements == ["ALTER TABLE t DROP INDEX uq_t_code"]
     ck = next(op for op in plan.ops if isinstance(op, DropCheckOp))
     assert ck.statements == ["ALTER TABLE t DROP CHECK ck_t_age"]
+
+
+def _service_item_meta(parent_index: bool = True) -> MetaData:
+    m = MetaData()
+    parent = Table(
+        "service_item", m,
+        Column("id", String(36), primary_key=True),
+        Column("code", String(50), nullable=False),
+    )
+    if parent_index:
+        Index("ix_service_item_code", parent.c.code, unique=True)
+    Table(
+        "service_item_capability", m,
+        Column("id", String(36), primary_key=True),
+        Column("service_item_code", String(50), ForeignKey("service_item.code")),
+    )
+    return m
+
+
+def test_mysql_new_table_fk_to_unique_index_is_deferred():
+    desired = _service_item_meta(parent_index=True)
+    plan = build(MetaData(), desired)
+
+    child_create = next(
+        op for op in plan.ops
+        if isinstance(op, CreateTableOp) and op.table.name == "service_item_capability"
+    )
+    assert "FOREIGN KEY" not in "\n".join(child_create.statements)
+    assert child_create.skip_foreign_keys
+    fk_ops = [op for op in plan.ops if isinstance(op, AddForeignKeyOp)]
+    assert len(fk_ops) == 1
+    assert fk_ops[0].table_name == "service_item_capability"
+    assert "FOREIGN KEY (service_item_code) REFERENCES service_item (code)" in fk_ops[0].statements[0]
+
+    index_pos = next(
+        i for i, op in enumerate(plan.ops)
+        if isinstance(op, CreateIndexOp) and op.index.name == "ix_service_item_code"
+    )
+    fk_pos = next(i for i, op in enumerate(plan.ops) if isinstance(op, AddForeignKeyOp))
+    child_pos = next(
+        i for i, op in enumerate(plan.ops)
+        if isinstance(op, CreateTableOp) and op.table.name == "service_item_capability"
+    )
+    assert child_pos < index_pos < fk_pos
+
+
+def test_mysql_half_migrated_fk_retry_orders_index_before_fk():
+    actual = MetaData()
+    Table(
+        "service_item", actual,
+        Column("id", String(36), primary_key=True),
+        Column("code", String(50), nullable=False),
+    )
+    desired = _service_item_meta(parent_index=True)
+    plan = build(actual, desired)
+
+    assert not any(
+        isinstance(op, CreateTableOp) and op.table.name == "service_item"
+        for op in plan.ops
+    )
+    index_pos = next(
+        i for i, op in enumerate(plan.ops)
+        if isinstance(op, CreateIndexOp) and op.index.name == "ix_service_item_code"
+    )
+    fk_pos = next(i for i, op in enumerate(plan.ops) if isinstance(op, AddForeignKeyOp))
+    assert index_pos < fk_pos
+
+
+def test_mysql_self_referential_fk_to_unique_index_is_deferred():
+    desired = MetaData()
+    Table(
+        "node", desired,
+        Column("id", String(36), primary_key=True),
+        Column("code", String(20), nullable=False),
+        Column("parent_code", String(20), ForeignKey("node.code")),
+        Index("ix_node_code", "code", unique=True),
+    )
+    plan = build(MetaData(), desired)
+    create = next(op for op in plan.ops if isinstance(op, CreateTableOp))
+    assert "FOREIGN KEY" not in "\n".join(create.statements)
+    index_pos = next(i for i, op in enumerate(plan.ops) if isinstance(op, CreateIndexOp))
+    fk_pos = next(i for i, op in enumerate(plan.ops) if isinstance(op, AddForeignKeyOp))
+    assert index_pos < fk_pos
